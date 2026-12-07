@@ -1353,3 +1353,40 @@ body.mx-lightbox-open {
 .cursor-pointer {
   cursor: pointer;
 }
+
+/* ---------- Public share page (Phase 17) ---------- */
+.public-share-main {
+  flex: 1 0 auto;
+  padding: 2rem 1rem;
+}
+
+.public-share-card {
+  width: 100%;
+  max-width: 56rem;
+  margin: 0 auto;
+}
+
+.public-share-brand {
+  width: 44px;
+  height: 44px;
+  flex: 0 0 auto;
+}
+
+.public-share-table td {
+  overflow-wrap: anywhere;
+}
+
+.public-share-name {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.public-share-icon {
+  flex: 0 0 auto;
+}
+
+.public-share-card .min-w-0 {
+  min-width: 0;
+}

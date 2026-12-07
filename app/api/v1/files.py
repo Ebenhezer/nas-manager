@@ -2,7 +2,8 @@
 
 NAS locations (the configured file roots) need ``files:read`` /
 ``files:write``; plugged-in USB drives (Phase 16) need ``removable:read`` /
-``removable:write``. Which one applies depends on the ``root`` a request
+``removable:write``; the public share folder (Phase 17) needs
+``public_share:read`` / ``public_share:write``. Which one applies depends on the ``root`` a request
 names, so the check happens per request (``_access``) rather than in a
 route dependency. Copy/move jobs (``/files/transfers``) need read access to
 every source and write access to the destination (and to the sources for a
@@ -48,17 +49,23 @@ from app.services.file_transfers import Location, TransferManager
 
 router = APIRouter(prefix="/files", tags=["files"])
 
-ANY_READ = require_any_permission("files:read", "removable:read")
-ANY_WRITE = require_any_permission("files:write", "removable:write")
+ANY_READ = require_any_permission("files:read", "removable:read", "public_share:read")
+ANY_WRITE = require_any_permission("files:write", "removable:write", "public_share:write")
 
 
-def _access(request: Request, db: Session, current: CurrentUser, root: str, *, write: bool) -> bool:
-    """Check access to the location ``root`` names; True when it is a USB drive."""
+def _access(
+    request: Request, db: Session, current: CurrentUser, root: str, *, write: bool
+) -> dict[str, bool]:
+    """Check access to the location ``root`` names; returns the
+    ``allow_removable`` / ``allow_public`` flags for the file service."""
     settings: Settings = request.app.state.settings
     access = "write" if write else "read"
     try:
         files.resolve_root(settings, root)
     except NotFoundError:
+        if files.is_public_root(settings, Path(root or "")):
+            check_permission(request, db, current, f"public_share:{access}")
+            return {"allow_removable": False, "allow_public": True}
         if removable.find_drive(settings, root) is None:
             if Path(root).parent == settings.removable_mount_dir:
                 raise NotFoundError(
@@ -68,9 +75,9 @@ def _access(request: Request, db: Session, current: CurrentUser, root: str, *, w
             check_permission(request, db, current, f"files:{access}")
             raise
         check_permission(request, db, current, f"removable:{access}")
-        return True
+        return {"allow_removable": True, "allow_public": False}
     check_permission(request, db, current, f"files:{access}")
-    return False
+    return {"allow_removable": False, "allow_public": False}
 
 
 @router.get("/roots", response_model=list[str])
@@ -87,7 +94,8 @@ def list_locations(
     request: Request,
     current: CurrentUser = Depends(ANY_READ),
 ) -> list[FileLocation]:
-    """NAS roots (``files:read``) and plugged-in USB drives (``removable:read``)."""
+    """NAS roots (``files:read``), the public share (``public_share:read``) and
+    plugged-in USB drives (``removable:read``)."""
     settings: Settings = request.app.state.settings
     result: list[FileLocation] = []
     if "files:read" in current.permissions:
@@ -98,6 +106,16 @@ def list_locations(
                     root=str(root), label=root.name or str(root), kind="nas", writable=writable
                 )
             )
+    if "public_share:read" in current.permissions:
+        public = settings.resolved_public_share_dir
+        result.append(
+            FileLocation(
+                root=str(public),
+                label="Public",
+                kind="public",
+                writable="public_share:write" in current.permissions,
+            )
+        )
     if "removable:read" in current.permissions:
         can_write = "removable:write" in current.permissions
         for drive in removable.list_drives(settings):
@@ -125,10 +143,8 @@ def list_files(
     db: Session = Depends(get_db),
 ) -> FileListing:
     settings: Settings = request.app.state.settings
-    usb = _access(request, db, current, root, write=False)
-    root_path, rel, entries = files.list_dir(
-        db, settings, root_str=root, allow_removable=usb, rel_path=path
-    )
+    loc = _access(request, db, current, root, write=False)
+    root_path, rel, entries = files.list_dir(db, settings, root_str=root, **loc, rel_path=path)
     return FileListing(root=root_path, path=rel, entries=entries)
 
 
@@ -141,12 +157,12 @@ def get_file_content(
     db: Session = Depends(get_db),
 ) -> FileResponse:
     settings: Settings = request.app.state.settings
-    usb = _access(request, db, current, root, write=False)
+    loc = _access(request, db, current, root, write=False)
     target = files.download_path(
         db,
         settings,
         root_str=root,
-        allow_removable=usb,
+        **loc,
         rel_path=path,
         actor=current.user,
         context=request_audit_context(request),
@@ -164,9 +180,9 @@ def search_files(
     db: Session = Depends(get_db),
 ) -> SearchResult:
     settings: Settings = request.app.state.settings
-    usb = _access(request, db, current, root, write=False)
+    loc = _access(request, db, current, root, write=False)
     root_path, query, matches = files.search(
-        db, settings, root_str=root, allow_removable=usb, query=q, limit=limit
+        db, settings, root_str=root, **loc, query=q, limit=limit
     )
     return SearchResult(root=root_path, query=query, matches=matches)
 
@@ -182,12 +198,12 @@ def upload_file(
     db: Session = Depends(get_db),
 ) -> FileEntry:
     settings: Settings = request.app.state.settings
-    usb = _access(request, db, current, root, write=True)
+    loc = _access(request, db, current, root, write=True)
     return files.upload(
         db,
         settings,
         root_str=root,
-        allow_removable=usb,
+        **loc,
         rel_dir=path,
         filename=file.filename or "",
         source=file.file,
@@ -205,12 +221,12 @@ def create_directory(
     db: Session = Depends(get_db),
 ) -> FileEntry:
     settings: Settings = request.app.state.settings
-    usb = _access(request, db, current, payload.root, write=True)
+    loc = _access(request, db, current, payload.root, write=True)
     return files.mkdir(
         db,
         settings,
         root_str=payload.root,
-        allow_removable=usb,
+        **loc,
         rel_path=payload.path,
         name=payload.name,
         actor=current.user,
@@ -226,12 +242,12 @@ def rename_entry(
     db: Session = Depends(get_db),
 ) -> FileEntry:
     settings: Settings = request.app.state.settings
-    usb = _access(request, db, current, payload.root, write=True)
+    loc = _access(request, db, current, payload.root, write=True)
     return files.rename(
         db,
         settings,
         root_str=payload.root,
-        allow_removable=usb,
+        **loc,
         rel_path=payload.path,
         new_name=payload.new_name,
         actor=current.user,
@@ -247,12 +263,12 @@ def delete_entry(
     db: Session = Depends(get_db),
 ) -> None:
     settings: Settings = request.app.state.settings
-    usb = _access(request, db, current, payload.root, write=True)
+    loc = _access(request, db, current, payload.root, write=True)
     files.delete(
         db,
         settings,
         root_str=payload.root,
-        allow_removable=usb,
+        **loc,
         rel_path=payload.path,
         recursive=payload.recursive,
         actor=current.user,
@@ -293,8 +309,8 @@ def _location(
     request: Request, db: Session, current: CurrentUser, root: str, path: str, *, write: bool
 ) -> Location:
     settings: Settings = request.app.state.settings
-    usb = _access(request, db, current, root, write=write)
-    resolved = files.resolve_location(settings, root, allow_removable=usb).resolve()
+    loc = _access(request, db, current, root, write=write)
+    resolved = files.resolve_location(settings, root, **loc).resolve()
     files.resolve_in_root(resolved, path)  # refuse escapes before queueing
     return Location(root=resolved, rel=path.strip("/"))
 

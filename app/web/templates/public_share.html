@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Public files · {{ app_name }}{% endblock %}
+{% block body_class %}login-page{% endblock %}
+{% block layout %}
+<main class="public-share-main">
+  <div class="public-share-card">
+    <div class="d-flex align-items-center gap-3 mb-3">
+      <span class="login-brand public-share-brand" aria-hidden="true">
+        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z M3 12h18 M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/>
+        </svg>
+      </span>
+      <div class="min-w-0">
+        <h1 class="h4 mb-0 fw-semibold">Public files</h1>
+        <p class="text-body-secondary small mb-0">Browse and download. No account needed.</p>
+      </div>
+    </div>
+
+    <div class="card shadow-sm border-0 rounded-4">
+      <div class="card-header d-flex flex-wrap align-items-center gap-2 bg-transparent">
+        <nav aria-label="Current folder" class="flex-grow-1 min-w-0">
+          <ol class="breadcrumb mb-0 text-truncate" id="ps-breadcrumb"></ol>
+        </nav>
+        <a class="btn btn-sm btn-outline-primary d-none" id="ps-zip" href="#" download>Download folder (ZIP)</a>
+      </div>
+      <div id="ps-message" class="alert d-none m-3" role="status"></div>
+      <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0 public-share-table">
+          <thead>
+            <tr>
+              <th scope="col">Name</th>
+              <th scope="col" class="d-none d-sm-table-cell">Modified</th>
+              <th scope="col" class="text-end">Size</th>
+              <th scope="col" class="text-end"><span class="visually-hidden">Actions</span></th>
+            </tr>
+          </thead>
+          <tbody id="ps-body"></tbody>
+        </table>
+      </div>
+      <p class="text-body-secondary small text-center my-4 d-none" id="ps-empty">This folder is empty.</p>
+    </div>
+
+    <p class="text-body-secondary small text-center mt-3 mb-0">
+      <a href="/login">Sign in</a> to manage these files.
+    </p>
+  </div>
+</main>
+{% endblock %}
+{% block scripts %}
+<script type="module" src="{{ url_for('static', path='js/public_share.js') }}"></script>
+{% endblock %}

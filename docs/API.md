@@ -203,8 +203,22 @@ Share changes and applies are audited (`samba.share.created/updated/deleted`, `s
 
 ## Settings (`settings:read` / `settings:write`)
 
-- `GET /settings` → `{"operator_view_files_samba": bool, "public_upload_enabled": bool}`.
-- `PUT /settings` — partial update; either or both of `{"operator_view_files_samba": bool}`, `{"public_upload_enabled": bool}`. When `operator_view_files_samba` is enabled, users holding the `operator` role may **view** the Files and Samba pages (read-only); writes are never granted by this switch. `public_upload_enabled` overrides `NAS_PUBLIC_UPLOAD_ENABLED` once flipped: when false the public upload endpoints return 403 (existing files are kept). Defaults: off / the config value. Changes are audited (`settings.updated`, `public_upload.toggle_changed`).
+- `GET /settings` → `{"operator_view_files_samba": bool, "public_upload_enabled": bool, "public_share_enabled": bool}`.
+- `PUT /settings` — partial update; either or both of `{"operator_view_files_samba": bool}`, `{"public_upload_enabled": bool}`. When `operator_view_files_samba` is enabled, users holding the `operator` role may **view** the Files and Samba pages (read-only); writes are never granted by this switch. `public_upload_enabled` overrides `NAS_PUBLIC_UPLOAD_ENABLED` once flipped: when false the public upload endpoints return 403 (existing files are kept). Defaults: off / the config value. `public_share_enabled` (Phase 17) overrides `NAS_PUBLIC_SHARE_ENABLED` (default off) the same way: when false every public share endpoint answers 404. Changes are audited (`settings.updated`, `public_upload.toggle_changed`, `public_share.toggle_changed`).
+
+## Public share folder (Phase 17)
+
+A read-only folder anyone with the link can browse and download — the opposite of the upload-only drop folder below. It lives at `NAS_PUBLIC_SHARE_DIR` (default `<data_dir>/public`) and is **off by default** (`NAS_PUBLIC_SHARE_ENABLED`, or the Settings toggle). The page is `GET /public` (`?path=<rel>` deep-links a folder).
+
+**Filling it.** Through the Files endpoints, with the share's absolute path as `root` (it is listed by `GET /files/locations` as `{"kind": "public", "label": "Public", "writable": …}`). Reading needs `public_share:read`, writing `public_share:write`; `files:*` alone does not reach it. It is not a configured file root: it never appears in `GET /files/roots`, cannot become a Samba share, media library or backup source, and is not journaled for sync. Resumable uploads (`/uploads`) do not target it.
+
+**Anonymous endpoints** (no authentication; 404 while sharing is off):
+
+- `GET /public/share?path=<rel>` → `{"path": "docs", "entries": [{"name", "path", "is_dir", "size", "modified"}]}`, folders first. Never absolute paths, owners or modes. `Cache-Control: no-store`.
+- `GET /public/share/file?path=<rel>` → the file (`Content-Disposition: attachment`, `application/octet-stream`, Range supported).
+- `GET /public/share/zip?path=<rel>` → the folder as a streamed ZIP (`<folder>.zip`, entries under the folder's name, empty folders kept). `path` empty = the whole share.
+
+All downloads carry `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`. Paths with `..`, absolute paths and null bytes are 400; hidden components (any name starting with `.`, including in-progress uploads), symlinks anywhere in the path, and missing entries are 404 and never listed. A ZIP above `NAS_PUBLIC_SHARE_ZIP_MAX_FILES` (default 5000) or `NAS_PUBLIC_SHARE_ZIP_MAX_BYTES` (default 2 GiB) is refused with `413 payload_too_large` before anything is sent. Listing and ZIP requests are rate limited per client address (`NAS_PUBLIC_SHARE_RATE_MAX_REQUESTS` per `NAS_PUBLIC_SHARE_RATE_WINDOW_SECONDS`, default 120 per minute; `429` with `Retry-After`); single-file downloads are not counted. Audited (category `public_share`): `public_share.toggle_changed`, `public_share.zip_downloaded` and `public_share.rate_limited` — the last two once per address and window.
 
 ## Public upload folder
 

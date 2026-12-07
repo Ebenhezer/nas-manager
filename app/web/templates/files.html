@@ -38,7 +38,10 @@
       <div class="d-flex flex-wrap gap-1">
         <button type="button" class="btn btn-sm btn-primary" id="fx-upload" data-icon="upload"> Upload</button>
         <input type="file" id="fx-upload-input" class="d-none" multiple>
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="fx-upload-folder" data-icon="folder"> Upload folder</button>
+        <input type="file" id="fx-upload-folder-input" class="d-none" webkitdirectory multiple>
         <button type="button" class="btn btn-sm btn-outline-secondary" id="fx-new-folder" data-icon="folderPlus"> New folder</button>
+        <button type="button" class="btn btn-sm btn-outline-success d-none" id="fx-public-link" title="Copy the public link to this folder (or the selected item)" data-icon="link"> Copy public link</button>
       </div>
       <div class="d-flex flex-wrap gap-1" role="group" aria-label="Clipboard">
         <button type="button" class="btn btn-sm btn-outline-secondary" id="fx-copy" title="Copy (Ctrl+C)" data-icon="copy"> Copy</button>
@@ -57,7 +60,7 @@
     <div class="mx-content fx-content" id="fx-content" tabindex="-1">
       <div class="mx-drop-overlay d-none" id="fx-drop-overlay">
         <span data-icon="upload" data-icon-size="32"></span>
-        <span>Drop files to upload them here</span>
+        <span>Drop files or folders to upload them here</span>
       </div>
       <table class="table table-sm table-hover align-middle mb-0 mx-details fx-table" aria-label="Folder contents">
         <thead>

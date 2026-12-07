@@ -42,6 +42,8 @@ PERMISSIONS: list[str] = [
     "config:import",
     "removable:read",
     "removable:write",
+    "public_share:read",
+    "public_share:write",
 ]
 
 ALL_PERMISSIONS: frozenset[str] = frozenset(PERMISSIONS)
@@ -53,7 +55,8 @@ ROLE_DESCRIPTIONS: dict[str, str] = {
         ", API token metadata, remote sync status (never remote credentials)"
         " and system monitoring and alerts (view only)"
         ", backup repositories, jobs, runs and snapshots (view only; never restore)"
-        "; their own photo and video library; plugged-in USB drives (copy to and from)."
+        "; their own photo and video library; plugged-in USB drives (copy to and from)"
+        "; the public share folder (view only)."
     ),
     "viewer": "Read-only access to the dashboard; their own photo and video library.",
 }
@@ -77,6 +80,7 @@ ROLE_DEFAULT_PERMISSIONS: dict[str, list[str]] = {
         "backup:read",
         "removable:read",
         "removable:write",
+        "public_share:read",
     ],
     "viewer": ["dashboard:read", "media:read", "media:write"],
 }

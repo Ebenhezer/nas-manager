@@ -41,6 +41,25 @@
     </div>
   </div>
 </div>
+<div class="card mt-3">
+  <div class="card-header">Public share folder</div>
+  <div class="card-body">
+    <div class="form-check form-switch">
+      <input class="form-check-input" type="checkbox" id="public-share-enabled"
+             {% if not can('settings:write') %}disabled{% endif %}>
+      <label class="form-check-label" for="public-share-enabled">
+        Share the public folder
+      </label>
+      <div class="form-text">
+        When on, anyone with the link can browse and download the <strong>Public</strong>
+        folder at <a href="/public">/public</a> without logging in (read-only; whole folders
+        download as a ZIP). Fill it from the <a href="/files">File manager</a> with the
+        <code>public_share:write</code> permission. This runtime switch overrides
+        <code>NAS_PUBLIC_SHARE_ENABLED</code> once flipped. Defaults to off.
+      </div>
+    </div>
+  </div>
+</div>
 {% endblock %}
 {% block scripts %}
 <script type="module" src="{{ url_for('static', path='js/settings.js') }}"></script>

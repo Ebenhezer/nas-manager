@@ -24,6 +24,10 @@ OPERATOR_VIEW_FILES_SAMBA_KEY = "operator_view_files_samba"
 # this runtime value wins until it is flipped again. Stored as "1" / "0".
 PUBLIC_UPLOAD_ENABLED_KEY = "public_upload_enabled"
 
+# Master switch for the public share folder (Phase 17), with the same
+# precedence: the Settings value wins once set, else NAS_PUBLIC_SHARE_ENABLED.
+PUBLIC_SHARE_ENABLED_KEY = "public_share_enabled"
+
 
 def get_setting(session: Session, key: str) -> str | None:
     row = session.get(AppSetting, key)
@@ -113,6 +117,45 @@ def set_public_uploads_enabled(
         target_type="setting",
         target_id=PUBLIC_UPLOAD_ENABLED_KEY,
         details={"public_upload_enabled": enabled},
+        ip_address=ip_address,
+        user_agent=user_agent,
+        request_id=request_id,
+        commit=False,
+    )
+    session.commit()
+
+
+def public_share_enabled(session: Session, settings: Settings) -> bool:
+    """Whether the public share folder is served to anonymous visitors.
+
+    The Settings runtime override wins once an admin has set it; otherwise the
+    ``NAS_PUBLIC_SHARE_ENABLED`` config default applies.
+    """
+    value = get_setting(session, PUBLIC_SHARE_ENABLED_KEY)
+    if value is None:
+        return settings.public_share_enabled
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def set_public_share_enabled(
+    session: Session,
+    *,
+    enabled: bool,
+    actor: User,
+    ip_address: str | None = None,
+    user_agent: str | None = None,
+    request_id: str | None = None,
+) -> None:
+    """Flip the runtime switch and record the audit event (admin-only in the API)."""
+    set_bool_setting(session, PUBLIC_SHARE_ENABLED_KEY, enabled)
+    audit.record_audit_event(
+        session,
+        event=audit.PUBLIC_SHARE_TOGGLE_CHANGED,
+        category=audit.CATEGORY_PUBLIC_SHARE,
+        actor=actor,
+        target_type="setting",
+        target_id=PUBLIC_SHARE_ENABLED_KEY,
+        details={"public_share_enabled": enabled},
         ip_address=ip_address,
         user_agent=user_agent,
         request_id=request_id,

@@ -50,11 +50,12 @@ class DeleteRequest(BaseModel):
 
 
 class FileLocation(BaseModel):
-    """A place the Files page can open: a NAS root or a plugged-in USB drive."""
+    """A place the Files page can open: a NAS root, the public share folder
+    (Phase 17) or a plugged-in USB drive."""
 
     root: str
     label: str
-    kind: Literal["nas", "removable"]
+    kind: Literal["nas", "public", "removable"]
     writable: bool
     fstype: str | None = None
     device: str | None = None

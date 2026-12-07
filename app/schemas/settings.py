@@ -10,6 +10,7 @@ class RuntimeSettings(BaseModel):
 
     operator_view_files_samba: bool
     public_upload_enabled: bool
+    public_share_enabled: bool
 
 
 class RuntimeSettingsUpdate(BaseModel):
@@ -17,3 +18,4 @@ class RuntimeSettingsUpdate(BaseModel):
 
     operator_view_files_samba: bool | None = None
     public_upload_enabled: bool | None = None
+    public_share_enabled: bool | None = None

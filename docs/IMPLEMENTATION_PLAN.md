@@ -699,3 +699,29 @@ Delivered:
 | `ruff` / `ruff format` | clean; mypy finds no errors in the new modules |
 | Headless Chromium against an isolated server, with a tmpfs mounted under the scratch removable dir as the "USB drive" | Copy to… the drive, Ctrl+C/Ctrl+V, conflict prompt (keep both), drag USB → NAS, delete on USB, operator sees only USB, Disks card, phone width; no page errors |
 | Live helper mount on a real device | **not run** (user decision). Real USB hot-plug cannot be exercised in this container. |
+
+## Phase 17: completed
+
+A public share folder: users with permission fill it from the File manager (files and whole folders); anyone with the link can browse and download it without an account.
+
+Delivered:
+
+- **Config**: `NAS_PUBLIC_SHARE_DIR` (default `<data_dir>/public`), `NAS_PUBLIC_SHARE_ENABLED` (default off), ZIP caps (`_ZIP_MAX_BYTES` 2 GiB, `_ZIP_MAX_FILES` 5000) and a per-address rate limit (`_RATE_MAX_REQUESTS` 120 per `_RATE_WINDOW_SECONDS` 60). A validator refuses a share directory that overlaps private data.
+- **Settings**: "Share the public folder" toggle (`public_share_enabled`, runtime override, audited as `public_share.toggle_changed`).
+- **Permissions**: `public_share:read` / `public_share:write`; migration 0016 grants both to admin and read to operator.
+- **File manager**: the share is a "Public" location (globe icon, "Shared publicly" group) gated by `public_share:*`; not journaled for sync. New for every location: **Upload folder** (`webkitdirectory`) and dropping folders onto the page, both recreating the tree with `/files/mkdir` (409 = already there). On the Public location: **Copy public link** (toolbar and context menu).
+- **Anonymous API** (`app/api/v1/public_share.py`, `app/services/public_share.py`): listing, file download with Range, streamed folder ZIP. Hidden names and symlinks are never listed or served; downloads are `attachment` + `nosniff` + `CSP: sandbox`.
+- **Page**: `/public` (`?path=` deep links, back button, per-file Download, per-folder ZIP, phone width).
+- **Deploy/docs**: both env templates, nginx `limit_req` zone and locations for the share, API/SECURITY/ARCHITECTURE/INSTALLATION.
+
+Design decisions:
+
+- Deep links use `/public?path=` rather than `/public/<path>`: a shared folder named `upload` would otherwise collide with the drop page at `/public/upload`.
+- ZIPs stream from a write-only buffer instead of a temp file (the plan's first idea): no extra disk use, nothing to clean up after a crash, and the download starts at once. The caps are checked on a full walk before the first byte.
+- Single-file downloads are neither rate limited nor audited (video seeking issues many Range requests); they are logged.
+
+Known limitations:
+
+- Resumable (chunked) uploads do not target the share; the Files page uses single-shot uploads (`NAS_MAX_UPLOAD_BYTES` per file).
+- No per-item sharing or expiring links: the whole folder is public while the switch is on.
+- The JavaScript was not syntax-checked or run in a browser here (no Node.js or browser in this environment).

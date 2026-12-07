@@ -68,13 +68,22 @@ def resolve_root(settings: Settings, root_str: str) -> Path:
     raise NotFoundError("Unknown file root", details={"root": root_str})
 
 
-def resolve_location(settings: Settings, root_str: str, *, allow_removable: bool = False) -> Path:
+def resolve_location(
+    settings: Settings,
+    root_str: str,
+    *,
+    allow_removable: bool = False,
+    allow_public: bool = False,
+) -> Path:
     """A configured root, or (only when the caller checked ``removable:*``) a
-    plugged-in USB drive (Phase 16). Other features keep using
-    ``resolve_root``, so a USB stick can never become a share or library."""
+    plugged-in USB drive (Phase 16), or (only when the caller checked
+    ``public_share:*``) the public share folder (Phase 17). Other features
+    keep using ``resolve_root``, so neither can become a share or library."""
     try:
         return resolve_root(settings, root_str)
     except NotFoundError:
+        if allow_public and is_public_root(settings, Path(root_str or "")):
+            return settings.resolved_public_share_dir.resolve(strict=False)
         if not allow_removable:
             raise
     from app.services import removable
@@ -86,9 +95,21 @@ def is_removable_root(settings: Settings, root: Path) -> bool:
     return root.parent == settings.removable_mount_dir
 
 
+def is_public_root(settings: Settings, root: Path) -> bool:
+    """Whether ``root`` is the public share folder (Phase 17)."""
+    public = settings.resolved_public_share_dir.resolve(strict=False)
+    return root.expanduser().resolve(strict=False) == public
+
+
+def is_synced_root(settings: Settings, root: Path) -> bool:
+    """Whether changes under ``root`` go to the sync journal: USB drives and
+    the public share are not synced."""
+    return not is_removable_root(settings, root) and not is_public_root(settings, root)
+
+
 def _journal(session: Session, settings: Settings, root: Path, **change: object) -> None:
-    """Record a change for mobile sync clients; USB drives are not synced."""
-    if not is_removable_root(settings, root):
+    """Record a change for mobile sync clients (``is_synced_root`` only)."""
+    if is_synced_root(settings, root):
         sync.record_change(session, root=str(root), **change)  # type: ignore[arg-type]
 
 
@@ -139,9 +160,12 @@ def list_dir(
     *,
     root_str: str,
     allow_removable: bool = False,
+    allow_public: bool = False,
     rel_path: str,
 ) -> tuple[str, str, list[FileEntry]]:
-    root = resolve_location(settings, root_str, allow_removable=allow_removable)
+    root = resolve_location(
+        settings, root_str, allow_removable=allow_removable, allow_public=allow_public
+    )
     target = resolve_in_root(root, rel_path)
     if not target.is_dir():
         raise BadRequestError("Not a directory", details={"path": rel_path})
@@ -160,11 +184,14 @@ def download_path(
     *,
     root_str: str,
     allow_removable: bool = False,
+    allow_public: bool = False,
     rel_path: str,
     actor: User,
     context: dict[str, str | None] | None = None,
 ) -> Path:
-    root = resolve_location(settings, root_str, allow_removable=allow_removable)
+    root = resolve_location(
+        settings, root_str, allow_removable=allow_removable, allow_public=allow_public
+    )
     target = resolve_in_root(root, rel_path)
     if not target.is_file():
         raise NotFoundError("File not found", details={"path": rel_path})
@@ -188,12 +215,15 @@ def prepare_upload_target(
     *,
     root_str: str,
     allow_removable: bool = False,
+    allow_public: bool = False,
     rel_dir: str,
     filename: str,
     overwrite: bool,
 ) -> tuple[Path, Path]:
     """Validate an upload destination and return ``(root, target)``."""
-    root = resolve_location(settings, root_str, allow_removable=allow_removable)
+    root = resolve_location(
+        settings, root_str, allow_removable=allow_removable, allow_public=allow_public
+    )
     directory = resolve_in_root(root, rel_dir)
     if not directory.is_dir():
         raise BadRequestError("Upload target is not a directory")
@@ -214,6 +244,7 @@ def upload(
     *,
     root_str: str,
     allow_removable: bool = False,
+    allow_public: bool = False,
     rel_dir: str,
     filename: str,
     source: BinaryIO,
@@ -225,6 +256,7 @@ def upload(
         settings,
         root_str=root_str,
         allow_removable=allow_removable,
+        allow_public=allow_public,
         rel_dir=rel_dir,
         filename=filename,
         overwrite=overwrite,
@@ -256,7 +288,7 @@ def upload(
         overwrite=overwrite,
         actor=actor,
         context=context,
-        journal=not is_removable_root(settings, root),
+        journal=is_synced_root(settings, root),
     )
 
 
@@ -326,12 +358,15 @@ def mkdir(
     *,
     root_str: str,
     allow_removable: bool = False,
+    allow_public: bool = False,
     rel_path: str,
     name: str,
     actor: User,
     context: dict[str, str | None] | None = None,
 ) -> FileEntry:
-    root = resolve_location(settings, root_str, allow_removable=allow_removable)
+    root = resolve_location(
+        settings, root_str, allow_removable=allow_removable, allow_public=allow_public
+    )
     parent = resolve_in_root(root, rel_path)
     if not parent.is_dir():
         raise BadRequestError("Parent is not a directory")
@@ -367,12 +402,15 @@ def rename(
     *,
     root_str: str,
     allow_removable: bool = False,
+    allow_public: bool = False,
     rel_path: str,
     new_name: str,
     actor: User,
     context: dict[str, str | None] | None = None,
 ) -> FileEntry:
-    root = resolve_location(settings, root_str, allow_removable=allow_removable)
+    root = resolve_location(
+        settings, root_str, allow_removable=allow_removable, allow_public=allow_public
+    )
     source = resolve_in_root(root, rel_path)
     if source == root.resolve(strict=False):
         raise BadRequestError("Cannot rename the root directory")
@@ -419,12 +457,15 @@ def delete(
     *,
     root_str: str,
     allow_removable: bool = False,
+    allow_public: bool = False,
     rel_path: str,
     recursive: bool,
     actor: User,
     context: dict[str, str | None] | None = None,
 ) -> None:
-    root = resolve_location(settings, root_str, allow_removable=allow_removable)
+    root = resolve_location(
+        settings, root_str, allow_removable=allow_removable, allow_public=allow_public
+    )
     target = resolve_in_root(root, rel_path)
     if target == root.resolve(strict=False):
         raise BadRequestError("Cannot delete the root directory")
@@ -472,10 +513,13 @@ def search(
     *,
     root_str: str,
     allow_removable: bool = False,
+    allow_public: bool = False,
     query: str,
     limit: int | None = None,
 ) -> tuple[str, str, list[FileEntry]]:
-    root = resolve_location(settings, root_str, allow_removable=allow_removable)
+    root = resolve_location(
+        settings, root_str, allow_removable=allow_removable, allow_public=allow_public
+    )
     needle = query.strip().lower()
     if not needle:
         raise BadRequestError("Search query is required")

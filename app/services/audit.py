@@ -34,6 +34,7 @@ CATEGORY_SETTINGS = "settings"
 CATEGORY_FILE = "file"
 CATEGORY_SAMBA = "samba"
 CATEGORY_PUBLIC_UPLOAD = "public_upload"
+CATEGORY_PUBLIC_SHARE = "public_share"
 CATEGORY_DISK = "disk"
 CATEGORY_RAID = "raid"
 CATEGORY_API_TOKEN = "api_token"  # noqa: S105
@@ -115,6 +116,11 @@ PUBLIC_UPLOAD_QUOTA_CHANGED = "public_upload.quota_changed"
 PUBLIC_UPLOAD_FILE_DELETED = "public_upload.file_deleted"
 PUBLIC_UPLOAD_CLEANUP = "public_upload.cleanup"
 PUBLIC_UPLOAD_TOGGLE_CHANGED = "public_upload.toggle_changed"
+
+# public share events (Phase 17)
+PUBLIC_SHARE_TOGGLE_CHANGED = "public_share.toggle_changed"
+PUBLIC_SHARE_ZIP_DOWNLOADED = "public_share.zip_downloaded"
+PUBLIC_SHARE_RATE_LIMITED = "public_share.rate_limited"
 
 # disk events (Phase 5)
 DISK_MOUNTED = "disk.mounted"

@@ -174,9 +174,13 @@ def files_page(
     redirect = _protected(current)
     if redirect is not None:
         return redirect
-    # NAS folders need files:read; USB drives (Phase 16) need removable:read.
-    if current is None or not ({"files:read", "removable:read"} & set(current.permissions)):
-        raise UnauthorizedError("Missing required permission: files:read or removable:read")
+    # NAS folders need files:read; USB drives (Phase 16) need removable:read;
+    # the public share folder (Phase 17) needs public_share:read.
+    readable = {"files:read", "removable:read", "public_share:read"}
+    if current is None or not (readable & set(current.permissions)):
+        raise UnauthorizedError(
+            "Missing required permission: files:read, removable:read or public_share:read"
+        )
     return templates.TemplateResponse(request, "files.html", _page_context(request, current))
 
 
@@ -220,6 +224,15 @@ def settings_page(
 def public_upload_page(request: Request) -> Response:
     """The public drop page: upload-only, no authentication, no listing."""
     return templates.TemplateResponse(request, "public_upload.html", _page_context(request, None))
+
+
+@router.get("/public", response_class=HTMLResponse)
+def public_share_page(request: Request) -> Response:
+    """The public share (Phase 17): browse and download, no authentication.
+
+    The page itself always renders; the API behind it answers 404 while
+    sharing is off and the page says so. ``?path=`` deep-links a folder."""
+    return templates.TemplateResponse(request, "public_share.html", _page_context(request, None))
 
 
 @router.get("/uploads", response_class=HTMLResponse)

@@ -158,6 +158,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if settings.public_upload_rate_max_requests
         else None
     )
+    # Listing / ZIP request rate of the public share folder (Phase 17), per
+    # client address; the audit throttle records the first rejection and the
+    # first ZIP download per address and window.
+    app.state.public_share_throttle = (
+        SlidingWindowThrottle(
+            max_attempts=settings.public_share_rate_max_requests,
+            window_seconds=settings.public_share_rate_window_seconds,
+        )
+        if settings.public_share_rate_max_requests
+        else None
+    )
+    app.state.public_share_audit_throttle = DenialThrottle(
+        window_seconds=settings.public_share_rate_window_seconds
+    )
 
     register_exception_handlers(app)
     # Last added middleware is outermost: RequestContextMiddleware must stay

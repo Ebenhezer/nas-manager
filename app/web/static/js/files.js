@@ -1,6 +1,7 @@
-// Files page: NAS folders and plugged-in USB drives side by side, with
-// Windows-style selection, copy / cut / paste, drag & drop and background
-// copy/move transfers with progress (Phase 16).
+// Files page: NAS folders, the public share folder (Phase 17) and plugged-in
+// USB drives side by side, with Windows-style selection, copy / cut / paste,
+// drag & drop (files and whole folders) and background copy/move transfers
+// with progress (Phase 16).
 
 import { apiFetch, getCsrfToken } from "./api.js";
 import { formatBytes } from "./format.js";
@@ -46,6 +47,30 @@ function writable() {
 
 function locationName(loc) {
   return loc.kind === "removable" ? `USB: ${loc.label}` : loc.label;
+}
+
+function locationIcon(loc) {
+  return loc.kind === "removable" ? "usb" : loc.kind === "public" ? "globe" : "drive";
+}
+
+// What anyone can open without logging in: the /public page for a folder,
+// the download endpoint for a file (Phase 17).
+function publicLink(entry) {
+  const path = entry ? entry.path : state.path;
+  if (entry && !entry.is_dir) {
+    return `${window.location.origin}/api/v1/public/share/file?${new URLSearchParams({ path })}`;
+  }
+  return `${window.location.origin}/public${path ? `?${new URLSearchParams({ path })}` : ""}`;
+}
+
+async function copyPublicLink(entry) {
+  const link = publicLink(entry);
+  try {
+    await navigator.clipboard.writeText(link);
+    showInfo(`Copied ${link} — anyone with this link can open it while sharing is on in Settings.`);
+  } catch (_ignored) {
+    await promptDialog({ title: "Public link", label: "Anyone with this link can open it", value: link, okLabel: "Close" });
+  }
 }
 
 function parentOf(path) {
@@ -94,11 +119,12 @@ function renderLocations() {
   const tree = el("div", { className: "mx-tree", attrs: { role: "tree", "aria-label": "Locations" } });
   const groups = [
     ["NAS", state.locations.filter((loc) => loc.kind === "nas")],
+    ["Shared publicly", state.locations.filter((loc) => loc.kind === "public")],
     ["USB drives", state.locations.filter((loc) => loc.kind === "removable")],
   ];
   for (const [title, list] of groups) {
     if (title === "USB drives" && document.getElementById("files-root").dataset.canReadUsb !== "true") continue;
-    if (title === "NAS" && !list.length) continue;
+    if (title !== "USB drives" && !list.length) continue;
     tree.append(el("div", { className: "mx-tree-heading" }, el("span", { text: title })));
     for (const loc of list) {
       const active = loc.root === state.root;
@@ -106,7 +132,7 @@ function renderLocations() {
       const link = el(
         "button",
         { className: "mx-tree-link", attrs: { type: "button", title: loc.root }, on: { click: () => openLocation(loc.root) } },
-        icon(loc.kind === "removable" ? "usb" : "drive"),
+        icon(locationIcon(loc)),
         el("span", { className: "text-truncate", text: loc.label }),
       );
       if (!loc.writable) link.append(el("span", { className: "badge text-bg-secondary ms-auto", text: "read-only" }));
@@ -214,7 +240,7 @@ function renderBreadcrumb() {
   breadcrumb.replaceChildren();
   const loc = location();
   if (!loc) return;
-  breadcrumb.append(icon(loc.kind === "removable" ? "usb" : "drive"));
+  breadcrumb.append(icon(locationIcon(loc)));
   const parts = state.path ? state.path.split("/") : [];
   const crumb = (label, target, current) =>
     current
@@ -285,6 +311,7 @@ function renderSelection() {
     document.getElementById(id).disabled = !enabled;
   };
   toggle("fx-upload", canWrite);
+  toggle("fx-upload-folder", canWrite && !state.searching);
   toggle("fx-new-folder", canWrite && !state.searching);
   toggle("fx-copy", selected.length > 0);
   toggle("fx-cut", selected.length > 0 && canWrite);
@@ -305,6 +332,8 @@ function renderSelection() {
   }
   const loc = location();
   if (loc && loc.kind === "removable") parts.push(`${formatBytes(loc.free_bytes)} free on the drive`);
+  if (loc && loc.kind === "public") parts.push("Public — anyone with the link can view and download");
+  document.getElementById("fx-public-link").classList.toggle("d-none", !(loc && loc.kind === "public"));
   statusText.textContent = parts.join(" · ");
   renderClipboard();
 }
@@ -844,8 +873,45 @@ content.addEventListener("drop", (event) => {
   event.preventDefault();
   dragDepth = 0;
   overlay.classList.add("d-none");
-  uploadFiles(event.dataTransfer.files);
+  // Entries must be taken synchronously: the DataTransfer empties after the
+  // event handler returns.
+  const entries = Array.from(event.dataTransfer.items || [])
+    .map((item) => (item.webkitGetAsEntry ? item.webkitGetAsEntry() : null))
+    .filter(Boolean);
+  if (entries.some((entry) => entry.isDirectory)) {
+    droppedItems(entries).then(uploadItems, (error) => showError(error.message));
+  } else {
+    uploadFiles(event.dataTransfer.files);
+  }
 });
+
+// Walk dropped folders into { file, dir } items (dir relative to the drop target).
+async function droppedItems(entries) {
+  const items = [];
+  const readAll = (reader) =>
+    new Promise((resolve, reject) => {
+      const all = [];
+      const next = () =>
+        reader.readEntries((batch) => {
+          if (!batch.length) return resolve(all);
+          all.push(...batch);
+          next();
+        }, reject);
+      next();
+    });
+  const walk = async (entry, dir) => {
+    if (entry.isFile) {
+      const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+      items.push({ file, dir });
+    } else if (entry.isDirectory) {
+      const sub = dir ? `${dir}/${entry.name}` : entry.name;
+      items.push({ file: null, dir: sub });
+      for (const child of await readAll(entry.createReader())) await walk(child, sub);
+    }
+  };
+  for (const entry of entries) await walk(entry, "");
+  return items;
+}
 
 // ---------------------------------------------------------------------------
 // Uploads, folders, rename, delete
@@ -876,22 +942,65 @@ function uploadOne(file, root, path) {
   });
 }
 
-async function uploadFiles(fileList) {
-  const files = Array.from(fileList);
-  if (!files.length || !writable()) return;
+function uploadFiles(fileList) {
+  return uploadItems(Array.from(fileList).map((file) => ({ file, dir: "" })));
+}
+
+// From the folder picker: webkitRelativePath is "Folder/sub/name.ext".
+function uploadFolder(fileList) {
+  return uploadItems(
+    Array.from(fileList).map((file) => {
+      const rel = file.webkitRelativePath || file.name;
+      return { file, dir: rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "" };
+    }),
+  );
+}
+
+// Create ``dir`` (relative to ``base``) one level at a time; an existing
+// folder (409) is fine. ``made`` caches the folders already handled.
+async function ensureDir(root, base, dir, made) {
+  let parent = base;
+  for (const name of dir.split("/").filter(Boolean)) {
+    const path = parent ? `${parent}/${name}` : name;
+    if (!made.has(path)) {
+      try {
+        await apiFetch(`${API}/mkdir`, { method: "POST", body: { root, path: parent, name } });
+      } catch (error) {
+        if (error.status !== 409) throw error;
+      }
+      made.add(path);
+    }
+    parent = path;
+  }
+  return parent;
+}
+
+// items: [{ file, dir }] where dir is relative to the open folder and a null
+// file stands for an (possibly empty) folder to create.
+async function uploadItems(items) {
+  if (!items.length || !writable()) return;
   const root = state.root;
-  const path = state.path;
+  const base = state.path;
+  const total = items.filter((item) => item.file).length;
+  const made = new Set();
   const failures = [];
-  for (let index = 0; index < files.length; index += 1) {
-    statusText.textContent = `Uploading ${index + 1} of ${files.length}: ${files[index].name}…`;
+  let index = 0;
+  let sent = 0;
+  for (const item of items) {
+    if (item.file) index += 1;
     try {
-      await uploadOne(files[index], root, path);
+      const path = item.dir ? await ensureDir(root, base, item.dir, made) : base;
+      if (!item.file) continue;
+      statusText.textContent = `Uploading ${index} of ${total}: ${item.file.name}…`;
+      await uploadOne(item.file, root, path);
+      sent += 1;
     } catch (error) {
-      failures.push(error.message);
+      // uploadOne already prefixes the file name; mkdir errors do not.
+      const name = item.file ? item.file.name : item.dir;
+      failures.push(error.message.startsWith(`${name}:`) ? error.message : `${name}: ${error.message}`);
     }
   }
-  if (failures.length) showError(failures.join("; "));
-  const sent = files.length - failures.length;
+  if (failures.length) showError(failures.slice(0, 10).join("; ") + (failures.length > 10 ? ` (and ${failures.length - 10} more)` : ""));
   if (sent) showInfo(`Uploaded ${plural(sent, "file")}.`);
   await Promise.all([refresh(), loadLocations()]);
 }
@@ -939,10 +1048,12 @@ function contextMenu(event) {
       entries.push(
         { label: "New folder", icon: "folderPlus", action: newFolder },
         { label: "Upload files…", icon: "upload", action: () => document.getElementById("fx-upload-input").click() },
+        { label: "Upload folder…", icon: "folder", action: () => document.getElementById("fx-upload-folder-input").click() },
       );
       if (clip) entries.push({ label: `Paste ${plural(clip.paths.length, "item")}`, icon: "clipboard", action: () => paste() });
       entries.push({ divider: true });
     }
+    if (location()?.kind === "public") entries.push({ label: "Copy public link", icon: "link", action: () => copyPublicLink(null) });
     entries.push({ label: "Refresh", icon: "refresh", action: refresh });
     showMenu(event.clientX, event.clientY, entries);
     return;
@@ -957,6 +1068,7 @@ function contextMenu(event) {
     { label: "Copy", icon: "copy", action: () => toClipboard("copy") },
     { label: "Copy to…", icon: "usb", action: () => copyOrMoveTo("copy") },
   );
+  if (single && location()?.kind === "public") entries.push({ label: "Copy public link", icon: "link", action: () => copyPublicLink(single) });
   if (canWrite) {
     entries.push({ label: "Cut", icon: "move", action: () => toClipboard("move") }, { label: "Move to…", icon: "move", action: () => copyOrMoveTo("move") });
     if (single && single.is_dir && clip) entries.push({ label: `Paste into “${single.name}”`, icon: "clipboard", action: () => paste({ root: state.root, path: single.path }) });
@@ -983,6 +1095,16 @@ function wire() {
   input.addEventListener("change", () => {
     if (input.files && input.files.length) uploadFiles(input.files);
     input.value = "";
+  });
+  const folderInput = document.getElementById("fx-upload-folder-input");
+  document.getElementById("fx-upload-folder").addEventListener("click", () => folderInput.click());
+  folderInput.addEventListener("change", () => {
+    if (folderInput.files && folderInput.files.length) uploadFolder(folderInput.files);
+    folderInput.value = "";
+  });
+  document.getElementById("fx-public-link").addEventListener("click", () => {
+    const selected = selectedEntries();
+    copyPublicLink(selected.length === 1 ? selected[0] : null);
   });
   document.getElementById("fx-new-folder").addEventListener("click", newFolder);
   document.getElementById("fx-copy").addEventListener("click", () => toClipboard("copy"));
