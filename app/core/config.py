@@ -179,6 +179,10 @@ class Settings(BaseSettings):
     # checked before the body is read, in-process sliding window. 0 disables.
     public_upload_rate_max_requests: int = Field(default=30, ge=0, le=100_000)
     public_upload_rate_window_seconds: int = Field(default=300, ge=10, le=86400)
+    # Phase 18: the drop folder may live on a USB drive or NAS folder chosen
+    # in Settings. Uploads are refused (507) when they would leave less than
+    # this much free space on that drive.
+    public_upload_min_free_bytes: int = Field(default=_GIB, ge=0)
 
     # ------------------------------------------------------------------
     # Public share folder (Phase 17). The read-only opposite of the drop

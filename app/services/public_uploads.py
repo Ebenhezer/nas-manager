@@ -18,9 +18,16 @@ Atomicity / concurrency
     the temporary file, so a rejected upload never consumes quota.
 
 Filesystem layout
-    ``<NAS_PUBLIC_UPLOAD_DIR>/<sha256(uploader_key)[:24]>/<filename>`` —
-    one digest-named subdirectory per uploader (collision-safe, leaks nothing
-    about the key) and sanitized, auto-uniquified filenames inside it.
+    Internal (the default): ``<NAS_PUBLIC_UPLOAD_DIR>/<sha256(uploader_key)[:24]>/<filename>``
+    — one digest-named subdirectory per uploader (collision-safe, leaks
+    nothing about the key) and sanitized, auto-uniquified filenames inside it.
+    On a USB drive or NAS folder chosen in Settings (Phase 18,
+    ``app.services.public_locations``): ``<folder>/<YYYY-MM-DD>/<filename>``,
+    readable on a PC; the uploader is recorded in the database. Each row
+    stores the location and the path inside it, so files stay manageable
+    after the setting changes. While the chosen drive is unplugged uploads
+    are refused (503) — never written to the SD card instead — and a drive
+    without ``NAS_PUBLIC_UPLOAD_MIN_FREE_BYTES`` to spare refuses them (507).
     Uploads stream to a ``.nas-upload-*.part`` temp file and are atomically
     renamed, so a partial upload never appears under the final name and the
     per-file cap cannot be bypassed.
@@ -28,9 +35,12 @@ Filesystem layout
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
+import shutil
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import BinaryIO
@@ -41,13 +51,16 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.errors import (
     BadRequestError,
+    ConflictError,
     ForbiddenError,
+    InsufficientStorageError,
     NotFoundError,
     QuotaExceededError,
+    ServiceUnavailableError,
 )
 from app.models import PublicUploadFile, PublicUploadQuota, User
 from app.schemas.public_uploads import MAX_FILENAME_LENGTH, UploaderSummary
-from app.services import audit
+from app.services import audit, public_locations
 from app.services.files import sanitize_entry_name
 from app.services.settings_service import public_uploads_enabled
 
@@ -87,6 +100,55 @@ def uploader_dir(settings: Settings, uploader_key: str) -> Path:
     """The (filesystem-safe, collision-resistant) per-uploader directory."""
     digest = hashlib.sha256(uploader_key.encode("utf-8")).hexdigest()[:_DIR_HASH_LENGTH]
     return settings.resolved_public_upload_dir / digest
+
+
+@dataclass(frozen=True)
+class Destination:
+    """Where a new upload goes: ``directory`` to write into, plus — off the
+    internal folder — the location JSON and the folder ``stored_path`` is
+    relative to."""
+
+    directory: Path
+    location: str | None = None
+    base: Path | None = None
+
+
+UNAVAILABLE_MESSAGE = "Public uploads are temporarily unavailable"
+
+
+def destination(session: Session, settings: Settings, uploader_key: str) -> Destination:
+    """The destination for ``uploader_key``'s next upload (503 while the
+    chosen drive is unavailable)."""
+    loc = public_locations.get_location(session, "upload")
+    folder = public_locations.resolve(session, settings, "upload")
+    if folder is None:
+        raise ServiceUnavailableError(UNAVAILABLE_MESSAGE, details={"location": loc.describe()})
+    if loc.kind == public_locations.KIND_INTERNAL:
+        return Destination(uploader_dir(settings, uploader_key))
+    day = datetime.now().astimezone().strftime("%Y-%m-%d")
+    return Destination(folder / day, loc.to_json(), folder)
+
+
+def uploads_available(session: Session, settings: Settings) -> bool:
+    return public_locations.resolve(session, settings, "upload") is not None
+
+
+def ensure_free_space(settings: Settings, directory: Path, incoming: int = 0) -> None:
+    """507 when storing ``incoming`` more bytes would leave the drive with
+    less than ``NAS_PUBLIC_UPLOAD_MIN_FREE_BYTES``."""
+    probe = directory
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    try:
+        usage = os.statvfs(probe)
+    except OSError:
+        return
+    free = usage.f_bavail * usage.f_frsize
+    if free - max(incoming, 0) < settings.public_upload_min_free_bytes:
+        raise InsufficientStorageError(
+            "The upload drive is full",
+            details={"free_bytes": free, "min_free_bytes": settings.public_upload_min_free_bytes},
+        )
 
 
 def _default_quota(settings: Settings, key: str) -> int:
@@ -178,7 +240,9 @@ def upload(
     key, name = validate_upload_request(
         session, settings, uploader_key=uploader_key, filename=filename
     )
-    directory = uploader_dir(settings, key)
+    target = destination(session, settings, key)
+    ensure_free_space(settings, target.directory)
+    directory = target.directory
     directory.mkdir(parents=True, exist_ok=True, mode=0o750)
     temporary = directory / f"{_UPLOAD_TMP_PREFIX}{uuid.uuid4().hex}.part"
     total = 0
@@ -196,6 +260,11 @@ def upload(
                         details={"max_file_bytes": cap},
                     )
                 out.write(chunk)
+    except OSError as exc:
+        temporary.unlink(missing_ok=True)
+        if exc.errno == errno.ENOSPC:
+            raise InsufficientStorageError("The upload drive is full") from exc
+        raise
     except Exception:
         temporary.unlink(missing_ok=True)
         raise
@@ -209,6 +278,7 @@ def upload(
         ip_address=ip_address,
         actor=actor,
         context=context,
+        target=target,
     )
 
 
@@ -223,17 +293,34 @@ def commit_staged(
     ip_address: str | None = None,
     actor: User | None = None,
     context: dict[str, str | None] | None = None,
+    target: Destination | None = None,
 ) -> PublicUploadFile:
     """Check + reserve quota and move a fully written temp file into place.
 
-    Shared by the single-shot and the resumable upload paths. ``staged`` must
-    live in the uploader's directory; it is removed on any failure.
+    Shared by the single-shot and the resumable upload paths. ``target``
+    defaults to the current destination; a ``staged`` file elsewhere (the
+    resumable path stages on the internal disk) is moved there first, across
+    file systems if need be. ``staged`` is removed on any failure.
     """
     key = uploader_key
     name = filename
     total = size
-    directory = staged.parent
     try:
+        if target is None:
+            target = destination(session, settings, key)
+        directory = target.directory
+        if staged.parent.resolve(strict=False) != directory.resolve(strict=False):
+            ensure_free_space(settings, directory, total)
+            directory.mkdir(parents=True, exist_ok=True, mode=0o750)
+            moved = directory / f"{_UPLOAD_TMP_PREFIX}{uuid.uuid4().hex}.part"
+            try:
+                shutil.move(staged, moved)
+            except OSError as exc:
+                moved.unlink(missing_ok=True)
+                if exc.errno == errno.ENOSPC:
+                    raise InsufficientStorageError("The upload drive is full") from exc
+                raise
+            staged = moved
         # Quota check + reservation in one transaction. Touching the uploader
         # row with UPDATE takes the writer lock for this key (SQLite: the
         # single-writer WAL lock; PostgreSQL: the row lock), then refresh
@@ -292,6 +379,10 @@ def commit_staged(
             filename=final.name,
             size_bytes=total,
             ip_address=ip_address,
+            location=target.location,
+            stored_path=(
+                final.relative_to(target.base).as_posix() if target.base is not None else None
+            ),
         )
         session.add(row)
         quota.used_bytes += total
@@ -370,7 +461,9 @@ def status(
     ).scalar_one()
     return {
         "enabled": public_uploads_enabled(session, settings),
-        "dir": str(settings.resolved_public_upload_dir),
+        "dir": str(public_locations.resolve(session, settings, "upload") or ""),
+        "location": public_locations.get_location(session, "upload").describe(),
+        "available": uploads_available(session, settings),
         "max_file_bytes": settings.public_upload_max_file_bytes,
         "default_quota_bytes": settings.public_upload_default_quota_bytes,
         "total_uploaders": int(total_uploaders),
@@ -462,13 +555,39 @@ def file_row_or_404(session: Session, file_id: int) -> PublicUploadFile:
     return row
 
 
+DRIVE_AWAY_MESSAGE = "The drive holding this file is not connected"
+
+
 def _stored_path(settings: Settings, row: PublicUploadFile) -> Path:
-    """The absolute path of a stored file, verified to stay inside the root."""
-    root = settings.resolved_public_upload_dir.resolve(strict=False)
-    path = (uploader_dir(settings, row.uploader_key) / row.filename).resolve(strict=False)
+    """The absolute path of a stored file, verified to stay inside its folder.
+    409 while the drive that holds it is not connected."""
+    if row.location is None:
+        root = settings.resolved_public_upload_dir.resolve(strict=False)
+        path = (uploader_dir(settings, row.uploader_key) / row.filename).resolve(strict=False)
+    else:
+        folder = public_locations.locate(settings, row.location, "upload")
+        if folder is None:
+            raise ConflictError(DRIVE_AWAY_MESSAGE, details={"file_id": row.id})
+        root = folder
+        path = (folder / (row.stored_path or row.filename)).resolve(strict=False)
     if not path.is_relative_to(root):
         raise BadRequestError("Stored path escapes the upload root")
     return path
+
+
+def file_location(
+    settings: Settings, row: PublicUploadFile, cache: dict[str | None, bool]
+) -> tuple[str, bool]:
+    """``(description, available)`` of where ``row`` is stored; ``cache``
+    keeps one drive lookup per distinct location."""
+    loc = public_locations.Location.from_json(row.location)
+    if row.location not in cache:
+        cache[row.location] = (
+            True
+            if row.location is None
+            else public_locations.locate(settings, row.location, "upload") is not None
+        )
+    return loc.describe(), cache[row.location]
 
 
 def delete_file(
@@ -533,18 +652,22 @@ def cleanup(
     Returns counts for reporting and audit. Temp removal never touches
     tracked files; the age purges only files that have a database record.
     """
-    root = settings.resolved_public_upload_dir
+    roots = [settings.resolved_public_upload_dir]
+    current = public_locations.resolve(session, settings, "upload")
+    if current is not None and current != settings.resolved_public_upload_dir.resolve():
+        roots.append(current)  # the chosen drive, when it is connected
     removed_temp = 0
-    for dirpath, _dirnames, filenames in os.walk(root, followlinks=False):
-        for name in filenames:
-            if name.startswith(_UPLOAD_TMP_PREFIX):
-                target = Path(dirpath) / name
-                if target.is_file():
-                    try:
-                        target.unlink()
-                        removed_temp += 1
-                    except OSError:  # pragma: no cover - host I/O during race
-                        continue
+    for root in roots:
+        for dirpath, _dirnames, filenames in os.walk(root, followlinks=False):
+            for name in filenames:
+                if name.startswith(_UPLOAD_TMP_PREFIX):
+                    target = Path(dirpath) / name
+                    if target.is_file():
+                        try:
+                            target.unlink()
+                            removed_temp += 1
+                        except OSError:  # pragma: no cover - host I/O during race
+                            continue
 
     removed_files = 0
     removed_bytes = 0
@@ -558,6 +681,8 @@ def cleanup(
         for row in rows:
             try:
                 _stored_path(settings, row).unlink(missing_ok=True)
+            except ConflictError:
+                continue  # on a drive that is not connected: kept for later
             except OSError:  # pragma: no cover - host I/O during race
                 continue
             session.delete(row)

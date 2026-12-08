@@ -73,17 +73,20 @@ def resolve_location(
     root_str: str,
     *,
     allow_removable: bool = False,
-    allow_public: bool = False,
+    public_root: Path | None = None,
 ) -> Path:
     """A configured root, or (only when the caller checked ``removable:*``) a
     plugged-in USB drive (Phase 16), or (only when the caller checked
-    ``public_share:*``) the public share folder (Phase 17). Other features
-    keep using ``resolve_root``, so neither can become a share or library."""
+    ``public_share:*`` and passes the share's current folder as
+    ``public_root``) the public share (Phase 17/18). Other features keep
+    using ``resolve_root``, so neither can become a share or library."""
     try:
         return resolve_root(settings, root_str)
     except NotFoundError:
-        if allow_public and is_public_root(settings, Path(root_str or "")):
-            return settings.resolved_public_share_dir.resolve(strict=False)
+        if public_root is not None:
+            candidate = Path(root_str or "").expanduser().resolve(strict=False)
+            if candidate == public_root.resolve(strict=False):
+                return candidate
         if not allow_removable:
             raise
     from app.services import removable
@@ -95,16 +98,11 @@ def is_removable_root(settings: Settings, root: Path) -> bool:
     return root.parent == settings.removable_mount_dir
 
 
-def is_public_root(settings: Settings, root: Path) -> bool:
-    """Whether ``root`` is the public share folder (Phase 17)."""
-    public = settings.resolved_public_share_dir.resolve(strict=False)
-    return root.expanduser().resolve(strict=False) == public
-
-
 def is_synced_root(settings: Settings, root: Path) -> bool:
-    """Whether changes under ``root`` go to the sync journal: USB drives and
-    the public share are not synced."""
-    return not is_removable_root(settings, root) and not is_public_root(settings, root)
+    """Whether changes under ``root`` go to the sync journal: only configured
+    file roots — not USB drives (Phase 16) or the public share (Phase 17)."""
+    resolved = root.expanduser().resolve(strict=False)
+    return any(resolved == r.resolve(strict=False) for r in settings.resolved_file_roots)
 
 
 def _journal(session: Session, settings: Settings, root: Path, **change: object) -> None:
@@ -160,11 +158,11 @@ def list_dir(
     *,
     root_str: str,
     allow_removable: bool = False,
-    allow_public: bool = False,
+    public_root: Path | None = None,
     rel_path: str,
 ) -> tuple[str, str, list[FileEntry]]:
     root = resolve_location(
-        settings, root_str, allow_removable=allow_removable, allow_public=allow_public
+        settings, root_str, allow_removable=allow_removable, public_root=public_root
     )
     target = resolve_in_root(root, rel_path)
     if not target.is_dir():
@@ -184,13 +182,13 @@ def download_path(
     *,
     root_str: str,
     allow_removable: bool = False,
-    allow_public: bool = False,
+    public_root: Path | None = None,
     rel_path: str,
     actor: User,
     context: dict[str, str | None] | None = None,
 ) -> Path:
     root = resolve_location(
-        settings, root_str, allow_removable=allow_removable, allow_public=allow_public
+        settings, root_str, allow_removable=allow_removable, public_root=public_root
     )
     target = resolve_in_root(root, rel_path)
     if not target.is_file():
@@ -215,14 +213,14 @@ def prepare_upload_target(
     *,
     root_str: str,
     allow_removable: bool = False,
-    allow_public: bool = False,
+    public_root: Path | None = None,
     rel_dir: str,
     filename: str,
     overwrite: bool,
 ) -> tuple[Path, Path]:
     """Validate an upload destination and return ``(root, target)``."""
     root = resolve_location(
-        settings, root_str, allow_removable=allow_removable, allow_public=allow_public
+        settings, root_str, allow_removable=allow_removable, public_root=public_root
     )
     directory = resolve_in_root(root, rel_dir)
     if not directory.is_dir():
@@ -244,7 +242,7 @@ def upload(
     *,
     root_str: str,
     allow_removable: bool = False,
-    allow_public: bool = False,
+    public_root: Path | None = None,
     rel_dir: str,
     filename: str,
     source: BinaryIO,
@@ -256,7 +254,7 @@ def upload(
         settings,
         root_str=root_str,
         allow_removable=allow_removable,
-        allow_public=allow_public,
+        public_root=public_root,
         rel_dir=rel_dir,
         filename=filename,
         overwrite=overwrite,
@@ -358,14 +356,14 @@ def mkdir(
     *,
     root_str: str,
     allow_removable: bool = False,
-    allow_public: bool = False,
+    public_root: Path | None = None,
     rel_path: str,
     name: str,
     actor: User,
     context: dict[str, str | None] | None = None,
 ) -> FileEntry:
     root = resolve_location(
-        settings, root_str, allow_removable=allow_removable, allow_public=allow_public
+        settings, root_str, allow_removable=allow_removable, public_root=public_root
     )
     parent = resolve_in_root(root, rel_path)
     if not parent.is_dir():
@@ -402,14 +400,14 @@ def rename(
     *,
     root_str: str,
     allow_removable: bool = False,
-    allow_public: bool = False,
+    public_root: Path | None = None,
     rel_path: str,
     new_name: str,
     actor: User,
     context: dict[str, str | None] | None = None,
 ) -> FileEntry:
     root = resolve_location(
-        settings, root_str, allow_removable=allow_removable, allow_public=allow_public
+        settings, root_str, allow_removable=allow_removable, public_root=public_root
     )
     source = resolve_in_root(root, rel_path)
     if source == root.resolve(strict=False):
@@ -457,14 +455,14 @@ def delete(
     *,
     root_str: str,
     allow_removable: bool = False,
-    allow_public: bool = False,
+    public_root: Path | None = None,
     rel_path: str,
     recursive: bool,
     actor: User,
     context: dict[str, str | None] | None = None,
 ) -> None:
     root = resolve_location(
-        settings, root_str, allow_removable=allow_removable, allow_public=allow_public
+        settings, root_str, allow_removable=allow_removable, public_root=public_root
     )
     target = resolve_in_root(root, rel_path)
     if target == root.resolve(strict=False):
@@ -513,12 +511,12 @@ def search(
     *,
     root_str: str,
     allow_removable: bool = False,
-    allow_public: bool = False,
+    public_root: Path | None = None,
     query: str,
     limit: int | None = None,
 ) -> tuple[str, str, list[FileEntry]]:
     root = resolve_location(
-        settings, root_str, allow_removable=allow_removable, allow_public=allow_public
+        settings, root_str, allow_removable=allow_removable, public_root=public_root
     )
     needle = query.strip().lower()
     if not needle:

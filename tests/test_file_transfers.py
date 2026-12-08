@@ -98,16 +98,20 @@ def test_locations_list_nas_roots_and_usb_drives(
     locations = admin_client.get(f"{API}/locations").json()
     assert [(loc["kind"], loc["label"]) for loc in locations] == [
         ("nas", nas_root.name),
+        ("public", "Public"),  # the public share folder (Phase 17)
         ("removable", "STICK"),
     ]
-    stick = locations[1]
+    stick = locations[2]
     assert (
         stick["writable"] is True
         and stick["fstype"] == "vfat"
         and stick["free_bytes"] == 4 * 1024**3
     )
     usb["plugged"] = False
-    assert [loc["kind"] for loc in admin_client.get(f"{API}/locations").json()] == ["nas"]
+    assert [loc["kind"] for loc in admin_client.get(f"{API}/locations").json()] == [
+        "nas",
+        "public",
+    ]
     gone = admin_client.get(f"{API}/list", params={"root": str(usb["root"])})
     assert gone.status_code == 404
     assert "no longer connected" in gone.json()["error"]["message"]
@@ -122,7 +126,11 @@ def test_permissions_split_nas_and_usb(
     create_user(app, admin_user, "vic", roles=["viewer"])  # neither
     stick = str(usb["root"])
     with user_client(app, "olive") as olive:
-        assert [loc["kind"] for loc in olive.get(f"{API}/locations").json()] == ["removable"]
+        # Operators also see the public share read-only (Phase 17).
+        assert [loc["kind"] for loc in olive.get(f"{API}/locations").json()] == [
+            "public",
+            "removable",
+        ]
         listing = olive.get(f"{API}/list", params={"root": stick})
         assert [e["name"] for e in listing.json()["entries"]] == ["photo.jpg"]
         assert olive.get(f"{API}/list", params={"root": str(nas_root)}).status_code == 403

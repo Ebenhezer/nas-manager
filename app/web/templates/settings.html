@@ -39,6 +39,26 @@
         quotas and cleanup are managed on the <a href="/uploads">Uploads</a> page.
       </div>
     </div>
+    <hr>
+    <div class="public-location" data-feature="upload" data-default-folder="Public uploads"
+         data-can-write="{{ 'true' if can('settings:write') else 'false' }}">
+      <div class="fw-semibold mb-2">Location</div>
+      <div class="row g-2 align-items-end">
+        <div class="col-12 col-md-5">
+          <label class="form-label small mb-1" for="loc-upload-kind">Store on</label>
+          <select class="form-select form-select-sm" id="loc-upload-kind"></select>
+        </div>
+        <div class="col-12 col-md-5">
+          <label class="form-label small mb-1" for="loc-upload-folder">Folder</label>
+          <input class="form-control form-control-sm" id="loc-upload-folder" maxlength="1024" placeholder="Public uploads">
+        </div>
+        <div class="col-12 col-md-2 d-grid">
+          <button type="button" class="btn btn-sm btn-primary" id="loc-upload-save">Save</button>
+        </div>
+      </div>
+      <div class="small mt-2" id="loc-upload-status" role="status">Loading&hellip;</div>
+      <div class="form-text">Internal keeps uploads on the system disk. On a USB drive or NAS folder, uploads are stored as <code>&lt;folder&gt;/&lt;date&gt;/&lt;name&gt;</code>. While that drive is unplugged, uploads are refused (nothing is written to the system disk instead); plug the same drive back in and they resume. A USB drive is recognised by a hidden marker file in the folder, so it may be relabelled or plugged into another port.</div>
+    </div>
   </div>
 </div>
 <div class="card mt-3">
@@ -57,6 +77,26 @@
         <code>public_share:write</code> permission. This runtime switch overrides
         <code>NAS_PUBLIC_SHARE_ENABLED</code> once flipped. Defaults to off.
       </div>
+    </div>
+    <hr>
+    <div class="public-location" data-feature="share" data-default-folder="Public share"
+         data-can-write="{{ 'true' if can('settings:write') else 'false' }}">
+      <div class="fw-semibold mb-2">Location</div>
+      <div class="row g-2 align-items-end">
+        <div class="col-12 col-md-5">
+          <label class="form-label small mb-1" for="loc-share-kind">Store on</label>
+          <select class="form-select form-select-sm" id="loc-share-kind"></select>
+        </div>
+        <div class="col-12 col-md-5">
+          <label class="form-label small mb-1" for="loc-share-folder">Folder</label>
+          <input class="form-control form-control-sm" id="loc-share-folder" maxlength="1024" placeholder="Public share">
+        </div>
+        <div class="col-12 col-md-2 d-grid">
+          <button type="button" class="btn btn-sm btn-primary" id="loc-share-save">Save</button>
+        </div>
+      </div>
+      <div class="small mt-2" id="loc-share-status" role="status">Loading&hellip;</div>
+      <div class="form-text">Anything in this folder is public while sharing is on. On a USB drive, leave the folder empty to share the whole drive. While the drive is unplugged, <code>/public</code> shows that nothing is shared. The share and the upload folder must be separate folders.</div>
     </div>
   </div>
 </div>

@@ -78,6 +78,13 @@ class PayloadTooLargeError(AppError):
     code = "payload_too_large"
 
 
+class InsufficientStorageError(AppError):
+    """The destination drive has too little free space (507)."""
+
+    status_code = 507
+    code = "insufficient_storage"
+
+
 class ConfigurationError(AppError):
     """An environment/operational problem prevented a managed subsystem from
     being configured (e.g. the Samba config path is not writable or the

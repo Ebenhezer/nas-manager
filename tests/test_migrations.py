@@ -106,7 +106,7 @@ def test_current_revision_reports_diverged_rows(migrated_settings: Settings) -> 
         with db.engine.begin() as connection:
             connection.execute(text("INSERT INTO alembic_version (version_num) VALUES ('zzz')"))
         current = get_current_revision(db.engine)
-        assert current == "0016,zzz"
+        assert current == "0017,zzz"
         assert current != get_head_revision(migrated_settings)
     finally:
         db.dispose()
@@ -146,7 +146,7 @@ def test_alembic_cli_runs_from_project_root_and_creates_state_dir(
         timeout=60,
         check=False,
     )
-    assert "0016" in current.stdout + current.stderr
+    assert "0017" in current.stdout + current.stderr
 
 
 def test_phase7_downgrade_and_reupgrade(settings: Settings) -> None:
@@ -344,7 +344,7 @@ def test_phase12_downgrade_and_reupgrade(settings: Settings) -> None:
         assert "config_import_runs" not in inspect(db.engine).get_table_names()
         assert grants(db) == set()
         upgrade_to_head(settings)
-        assert get_current_revision(db.engine) == "0016"
+        assert get_current_revision(db.engine) == "0017"
         assert len(grants(db)) == 2
     finally:
         db.dispose()
@@ -375,7 +375,7 @@ def test_phase13_downgrade_and_reupgrade(settings: Settings) -> None:
         assert "syslog_destinations" not in inspector.get_table_names()
         assert "chain_hash" not in {c["name"] for c in inspector.get_columns("audit_events")}
         upgrade_to_head(settings)
-        assert get_current_revision(db.engine) == "0016"
+        assert get_current_revision(db.engine) == "0017"
         with db.engine.connect() as connection:
             count = connection.execute(text("SELECT count(*) FROM audit_events")).scalar_one()
         assert count == 1
@@ -393,7 +393,7 @@ def test_phase14_downgrade_and_reupgrade(settings: Settings) -> None:
         command.downgrade(alembic_config(settings), "0013")
         assert "media_favorites" not in inspect(db.engine).get_table_names()
         upgrade_to_head(settings)
-        assert get_current_revision(db.engine) == "0016"
+        assert get_current_revision(db.engine) == "0017"
     finally:
         db.dispose()
 
@@ -427,7 +427,7 @@ def test_phase16_downgrade_and_reupgrade(settings: Settings) -> None:
         assert "file_transfers" not in inspect(db.engine).get_table_names()
         assert grants(db) == set()
         upgrade_to_head(settings)
-        assert get_current_revision(db.engine) == "0016"
+        assert get_current_revision(db.engine) == "0017"
     finally:
         db.dispose()
 
@@ -458,7 +458,38 @@ def test_phase17_downgrade_and_reupgrade(settings: Settings) -> None:
         command.downgrade(alembic_config(settings), "0015")
         assert grants(db) == set()
         upgrade_to_head(settings)
-        assert get_current_revision(db.engine) == "0016"
+        assert get_current_revision(db.engine) == "0017"
         assert len(grants(db)) == 3
+    finally:
+        db.dispose()
+
+
+def test_phase18_downgrade_and_reupgrade(settings: Settings) -> None:
+    """0017 adds where each public upload was stored; rows survive the trip."""
+    from sqlalchemy import text
+
+    settings.ensure_directories()
+    upgrade_to_head(settings)
+    db = Database(settings.resolved_database_url)
+    try:
+        columns = {c["name"] for c in inspect(db.engine).get_columns("public_upload_files")}
+        assert {"location", "stored_path"} <= columns
+        with db.engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO public_upload_files (uploader_key, filename, size_bytes) "
+                    "VALUES ('ip:1.2.3.4', 'a.txt', 1)"
+                )
+            )
+        command.downgrade(alembic_config(settings), "0016")
+        columns = {c["name"] for c in inspect(db.engine).get_columns("public_upload_files")}
+        assert "location" not in columns
+        upgrade_to_head(settings)
+        assert get_current_revision(db.engine) == "0017"
+        with db.engine.connect() as connection:
+            row = connection.execute(
+                text("SELECT location, stored_path FROM public_upload_files")
+            ).one()
+        assert tuple(row) == (None, None)
     finally:
         db.dispose()

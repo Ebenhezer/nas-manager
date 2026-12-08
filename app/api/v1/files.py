@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import TypedDict
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import FileResponse
@@ -44,7 +45,7 @@ from app.schemas.files import (
     TransferOut,
     TransferProblem,
 )
-from app.services import file_transfers, files, removable
+from app.services import file_transfers, files, public_locations, removable
 from app.services.file_transfers import Location, TransferManager
 
 router = APIRouter(prefix="/files", tags=["files"])
@@ -53,19 +54,30 @@ ANY_READ = require_any_permission("files:read", "removable:read", "public_share:
 ANY_WRITE = require_any_permission("files:write", "removable:write", "public_share:write")
 
 
+class LocationFlags(TypedDict):
+    """What ``_access`` lets the file service open besides the NAS roots."""
+
+    allow_removable: bool
+    public_root: Path | None
+
+
 def _access(
     request: Request, db: Session, current: CurrentUser, root: str, *, write: bool
-) -> dict[str, bool]:
-    """Check access to the location ``root`` names; returns the
-    ``allow_removable`` / ``allow_public`` flags for the file service."""
+) -> LocationFlags:
+    """Check access to the location ``root`` names; returns the flags the
+    file service needs to open it."""
     settings: Settings = request.app.state.settings
     access = "write" if write else "read"
     try:
         files.resolve_root(settings, root)
     except NotFoundError:
-        if files.is_public_root(settings, Path(root or "")):
+        # The public share (Phase 17) may sit on a USB drive or in a NAS
+        # folder (Phase 18); it is checked first so its own permission
+        # applies there, not removable:* or files:*.
+        public = public_locations.resolve(db, settings, "share")
+        if public is not None and Path(root or "").expanduser().resolve(strict=False) == public:
             check_permission(request, db, current, f"public_share:{access}")
-            return {"allow_removable": False, "allow_public": True}
+            return {"allow_removable": False, "public_root": public}
         if removable.find_drive(settings, root) is None:
             if Path(root).parent == settings.removable_mount_dir:
                 raise NotFoundError(
@@ -75,9 +87,9 @@ def _access(
             check_permission(request, db, current, f"files:{access}")
             raise
         check_permission(request, db, current, f"removable:{access}")
-        return {"allow_removable": True, "allow_public": False}
+        return {"allow_removable": True, "public_root": None}
     check_permission(request, db, current, f"files:{access}")
-    return {"allow_removable": False, "allow_public": False}
+    return {"allow_removable": False, "public_root": None}
 
 
 @router.get("/roots", response_model=list[str])
@@ -93,6 +105,7 @@ def list_roots(
 def list_locations(
     request: Request,
     current: CurrentUser = Depends(ANY_READ),
+    db: Session = Depends(get_db),
 ) -> list[FileLocation]:
     """NAS roots (``files:read``), the public share (``public_share:read``) and
     plugged-in USB drives (``removable:read``)."""
@@ -107,15 +120,19 @@ def list_locations(
                 )
             )
     if "public_share:read" in current.permissions:
-        public = settings.resolved_public_share_dir
-        result.append(
-            FileLocation(
-                root=str(public),
-                label="Public",
-                kind="public",
-                writable="public_share:write" in current.permissions,
+        # Listed only while its drive is connected (Phase 18).
+        public = public_locations.resolve(db, settings, "share")
+        if public is not None:
+            where = public_locations.get_location(db, "share")
+            internal = where.kind == public_locations.KIND_INTERNAL
+            result.append(
+                FileLocation(
+                    root=str(public),
+                    label="Public" if internal else f"Public ({where.describe()})",
+                    kind="public",
+                    writable="public_share:write" in current.permissions,
+                )
             )
-        )
     if "removable:read" in current.permissions:
         can_write = "removable:write" in current.permissions
         for drive in removable.list_drives(settings):

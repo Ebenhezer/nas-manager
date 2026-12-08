@@ -48,7 +48,15 @@ ROUTE_EVENTS: dict[str, tuple[str, ...]] = {
     "PATCH /api/v1/samba/shares/{share_id}": (A.SAMBA_SHARE_UPDATED,),
     "DELETE /api/v1/samba/shares/{share_id}": (A.SAMBA_SHARE_DELETED,),
     "POST /api/v1/samba/apply": (A.SAMBA_CONFIG_APPLIED,),
-    "PUT /api/v1/settings": (A.SETTINGS_UPDATED, A.PUBLIC_UPLOAD_TOGGLE_CHANGED),
+    "PUT /api/v1/settings": (
+        A.SETTINGS_UPDATED,
+        A.PUBLIC_UPLOAD_TOGGLE_CHANGED,
+        A.PUBLIC_SHARE_TOGGLE_CHANGED,
+    ),
+    "PUT /api/v1/settings/public-locations/{feature}": (
+        A.PUBLIC_UPLOAD_LOCATION_CHANGED,
+        A.PUBLIC_SHARE_LOCATION_CHANGED,
+    ),
     "POST /api/v1/disks/{name}/mount": (A.DISK_MOUNTED, A.DISK_ACTION_FAILED),
     "POST /api/v1/disks/{name}/unmount": (A.DISK_UNMOUNTED, A.DISK_ACTION_FAILED),
     "POST /api/v1/storage/raid/{name}/scrub": (A.RAID_SCRUB_STARTED, A.RAID_ACTION_FAILED),

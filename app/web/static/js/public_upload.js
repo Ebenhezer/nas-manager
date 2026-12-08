@@ -24,9 +24,13 @@ async function loadPolicy() {
     policyText.textContent = "The folder is temporarily unavailable.";
     return;
   }
-  enabled = policy.enabled;
+  // Phase 18: the upload drive chosen by the administrator may be unplugged.
+  enabled = policy.enabled && policy.available !== false;
   maxFileBytes = policy.max_file_bytes;
-  if (enabled) {
+  if (policy.enabled && policy.available === false) {
+    policyText.textContent = "Uploads are temporarily unavailable. Please try again later.";
+    fileInput.setAttribute("disabled", "");
+  } else if (enabled) {
     policyText.textContent =
       `${formatBytes(maxFileBytes)} max per file. Quota per uploader enforced.`;
     fileInput.removeAttribute("disabled");

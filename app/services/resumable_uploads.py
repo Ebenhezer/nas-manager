@@ -184,6 +184,9 @@ def create_upload(
                 "Upload rejected: the per-uploader quota is exhausted",
                 details={"remaining_bytes": remaining, "attempted_bytes": size},
             )
+        # 503 while the chosen drive is unplugged (Phase 18). Chunks stage on
+        # the internal disk; completion moves the file onto the drive.
+        public_uploads.destination(session, settings, key)
         public_uploads.uploader_dir(settings, key).mkdir(parents=True, exist_ok=True, mode=0o750)
         row = UploadSession(target=TARGET_PUBLIC, root=key, rel_dir="", filename=name)
     elif target == TARGET_MEDIA:

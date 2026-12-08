@@ -6,6 +6,9 @@ and anyone with the link may browse it and download from it — no account.
 
 What a visitor can reach is deliberately narrower than the File manager:
 
+* The folder is internal (``NAS_PUBLIC_SHARE_DIR``) or the USB drive / NAS
+  folder an admin chose (Phase 18, ``app.services.public_locations``); while
+  that drive is unplugged the share answers 404, as when sharing is off.
 * Paths are resolved with the File manager's jail (``resolve_in_root``) and,
   in addition, **no component may be a symlink** and **no component may start
   with a dot**. Hidden files and in-progress uploads (``.nas-upload-*``) are
@@ -36,6 +39,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.errors import BadRequestError, NotFoundError, PayloadTooLargeError
 from app.schemas.public_share import PublicShareEntry
+from app.services import public_locations
 from app.services.files import resolve_in_root
 from app.services.settings_service import public_share_enabled
 
@@ -47,26 +51,32 @@ _ZIP64_THRESHOLD = 1 << 31
 _NOT_FOUND = "Not found"
 
 
-def share_root(settings: Settings) -> Path:
-    return settings.resolved_public_share_dir.resolve(strict=False)
+def share_root(session: Session, settings: Settings) -> Path | None:
+    """The share's folder now: internal, or the USB drive / NAS folder chosen
+    in Settings (Phase 18); ``None`` while that drive is unavailable."""
+    return public_locations.resolve(session, settings, "share")
 
 
-def ensure_enabled(session: Session, settings: Settings) -> None:
+def ensure_enabled(session: Session, settings: Settings) -> Path:
+    """The share's folder; 404 while sharing is off or its drive is away."""
     if not public_share_enabled(session, settings):
         raise NotFoundError(_NOT_FOUND)
+    root = share_root(session, settings)
+    if root is None:
+        raise NotFoundError(_NOT_FOUND)
+    return root
 
 
 def _hidden(name: str) -> bool:
     return name.startswith(".")
 
 
-def resolve_public(settings: Settings, rel_path: str) -> Path:
+def resolve_public(root: Path, rel_path: str) -> Path:
     """Resolve a visitor-supplied path, refusing escapes (400) and hidden
     components or symlinks anywhere along the way (404, so nothing about
     them is confirmed)."""
     if "\x00" in rel_path:
         raise BadRequestError("Path contains a null byte")
-    root = share_root(settings)
     current = root
     for part in rel_path.strip("/").split("/"):
         if not part or part == ".":
@@ -102,9 +112,8 @@ def list_public(
     session: Session, settings: Settings, rel_path: str
 ) -> tuple[str, list[PublicShareEntry]]:
     """``(relative path, entries)`` of a public folder, folders first."""
-    ensure_enabled(session, settings)
-    root = share_root(settings)
-    target = resolve_public(settings, rel_path)
+    root = ensure_enabled(session, settings)
+    target = resolve_public(root, rel_path)
     if not target.is_dir():
         raise NotFoundError(_NOT_FOUND)
     entries: list[PublicShareEntry] = []
@@ -124,8 +133,8 @@ def list_public(
 
 def public_file(session: Session, settings: Settings, rel_path: str) -> Path:
     """The regular file a visitor asked for."""
-    ensure_enabled(session, settings)
-    target = resolve_public(settings, rel_path)
+    root = ensure_enabled(session, settings)
+    target = resolve_public(root, rel_path)
     if not stat.S_ISREG(target.lstat().st_mode):
         raise NotFoundError(_NOT_FOUND)
     return target
@@ -228,8 +237,8 @@ class _ChunkBuffer:
 
 def prepare_zip(session: Session, settings: Settings, rel_path: str) -> PublicZip:
     """Check a folder against the ZIP caps before anything is sent (413)."""
-    ensure_enabled(session, settings)
-    folder = resolve_public(settings, rel_path)
+    root = ensure_enabled(session, settings)
+    folder = resolve_public(root, rel_path)
     if not folder.is_dir():
         raise NotFoundError(_NOT_FOUND)
     members: list[tuple[Path, os.stat_result]] = []

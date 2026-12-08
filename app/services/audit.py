@@ -116,11 +116,13 @@ PUBLIC_UPLOAD_QUOTA_CHANGED = "public_upload.quota_changed"
 PUBLIC_UPLOAD_FILE_DELETED = "public_upload.file_deleted"
 PUBLIC_UPLOAD_CLEANUP = "public_upload.cleanup"
 PUBLIC_UPLOAD_TOGGLE_CHANGED = "public_upload.toggle_changed"
+PUBLIC_UPLOAD_LOCATION_CHANGED = "public_upload.location_changed"
 
 # public share events (Phase 17)
 PUBLIC_SHARE_TOGGLE_CHANGED = "public_share.toggle_changed"
 PUBLIC_SHARE_ZIP_DOWNLOADED = "public_share.zip_downloaded"
 PUBLIC_SHARE_RATE_LIMITED = "public_share.rate_limited"
+PUBLIC_SHARE_LOCATION_CHANGED = "public_share.location_changed"
 
 # disk events (Phase 5)
 DISK_MOUNTED = "disk.mounted"

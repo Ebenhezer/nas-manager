@@ -725,3 +725,27 @@ Known limitations:
 - Resumable (chunked) uploads do not target the share; the Files page uses single-shot uploads (`NAS_MAX_UPLOAD_BYTES` per file).
 - No per-item sharing or expiring links: the whole folder is public while the switch is on.
 - The JavaScript was not syntax-checked or run in a browser here (no Node.js or browser in this environment).
+
+## Phase 18: completed
+
+An admin chooses where the public drop folder and the public share live: internal, a USB drive or a NAS folder.
+
+Delivered:
+
+- **`app/services/public_locations.py`**: location choice per feature (JSON in `app_settings`), USB recognition by marker file + random id, NAS folders inside file roots, overlap rules, status with free space, choices, audited changes.
+- **Drop folder**: uploads go to the chosen folder (`<folder>/<date>/<name>` off the internal disk); 503 before the body is read while the drive is away; 507 below `NAS_PUBLIC_UPLOAD_MIN_FREE_BYTES` or on `ENOSPC`; resumable public uploads stage internally and move across file systems on completion; each record keeps `location` + `stored_path` (migration 0017); deletion re-resolves the drive (409 while away); cleanup skips absent drives.
+- **Public share**: served from the chosen folder (404 while away); the Files page's Public location follows it ("Public (USB: …)") and disappears while it is unplugged.
+- **API/UI**: `GET/PUT /settings/public-locations[/{upload|share}]`; Location pickers with live status on the Settings page; upload page shows "temporarily unavailable"; Uploads page shows each file's location and disables Delete while its drive is away.
+- **Also fixed**: the two Phase 17 test expectations in `tests/test_file_transfers.py` (operators now also see the read-only Public location).
+
+Design decisions:
+
+- A marker file rather than the filesystem UUID: it needs no udev (containers, minimal installs), survives relabelling, works on any file system the drive auto-mounts with, and pins the exact folder.
+- `files.is_synced_root` journals only configured file roots, so the file service needs no database access to know where the share is.
+- Internal uploads keep the hashed per-uploader layout, so existing files, records and tests are unchanged.
+
+Known limitations:
+
+- Files already uploaded are not moved when the location changes; they stay manageable where they are.
+- If someone deletes the marker file on a PC, the drive is no longer recognised until an admin picks it again.
+- Not exercised against a real USB drive or in a browser here (no Node.js, browser or hot-plug in this environment); drives are simulated in the tests.

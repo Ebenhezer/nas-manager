@@ -1,13 +1,28 @@
 from __future__ import annotations
 
+from dataclasses import asdict
+from typing import Literal
+
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
-from app.api.v1.deps import CurrentUser, request_audit_context, require_permission
+from app.api.v1.deps import (
+    CurrentUser,
+    request_audit_context,
+    require_permission,
+    require_session_permission,
+)
 from app.core.config import Settings
 from app.db.dependencies import get_db
-from app.schemas.settings import RuntimeSettings, RuntimeSettingsUpdate
-from app.services import settings_service
+from app.schemas.settings import (
+    PublicLocationChoice,
+    PublicLocations,
+    PublicLocationStatus,
+    PublicLocationUpdate,
+    RuntimeSettings,
+    RuntimeSettingsUpdate,
+)
+from app.services import public_locations, settings_service
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 
@@ -60,3 +75,49 @@ def update_runtime_settings(
             **request_audit_context(request),
         )
     return _current(db, settings)
+
+
+# ---------------------------------------------------------------------------
+# Where the public drop folder and public share live (Phase 18)
+# ---------------------------------------------------------------------------
+
+
+def _locations(db: Session, settings: Settings) -> PublicLocations:
+    return PublicLocations(
+        upload=PublicLocationStatus(**asdict(public_locations.status(db, settings, "upload"))),
+        share=PublicLocationStatus(**asdict(public_locations.status(db, settings, "share"))),
+        choices=[PublicLocationChoice(**c) for c in public_locations.choices(settings)],
+    )
+
+
+@router.get("/public-locations", response_model=PublicLocations)
+def get_public_locations(
+    request: Request,
+    current: CurrentUser = Depends(require_permission("settings:read")),
+    db: Session = Depends(get_db),
+) -> PublicLocations:
+    return _locations(db, request.app.state.settings)
+
+
+@router.put("/public-locations/{feature}", response_model=PublicLocations)
+def set_public_location(
+    feature: Literal["upload", "share"],
+    payload: PublicLocationUpdate,
+    request: Request,
+    current: CurrentUser = Depends(require_session_permission("settings:write")),
+    db: Session = Depends(get_db),
+) -> PublicLocations:
+    settings: Settings = request.app.state.settings
+    public_locations.set_location(
+        db,
+        settings,
+        feature,
+        kind=payload.kind,
+        actor=current.user,
+        drive_root=payload.drive_root,
+        folder=payload.folder,
+        root=payload.root,
+        path=payload.path,
+        context=request_audit_context(request),
+    )
+    return _locations(db, settings)

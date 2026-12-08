@@ -4,9 +4,9 @@ Defence in depth on top of SameSite cookies:
 
 * Double-submit: every unsafe request that carries the ``nas_csrf`` cookie
   must echo its value in ``X-CSRF-Token`` (fetch) or the ``_csrf`` form field.
-* Session binding: when the request also carries the session cookie, the
-  echoed token must additionally match the digest stored in the session row,
-  so a stolen CSRF cookie alone is useless.
+* Session binding: when the request also carries the cookie of a live
+  session, the echoed token must additionally match the digest stored in the
+  session row, so a stolen CSRF cookie alone is useless.
 
 Pure API clients that send *no* cookies are not blocked, and neither are
 requests that carry ``Authorization: Bearer`` (Phase 6): the API then
@@ -105,8 +105,14 @@ class CSRFProtectMiddleware(BaseHTTPMiddleware):
 
     @staticmethod
     def _session_row(request: Request, raw_token: str) -> AuthSession | None:
-        """Look up the session for the session-bound CSRF check. Failures are
-        treated as "no session row" so the double-submit check still runs."""
+        """Look up the *live* session for the session-bound CSRF check.
+
+        Expired and revoked rows are kept for the audit trail, so a browser can
+        still send a dead session's cookie (e.g. returning to the login page
+        days later). Binding to such a row would reject every fresh login
+        token, so dead sessions are treated as "no session row" and only the
+        double-submit check applies. Lookup failures are treated the same way.
+        """
         try:
             from typing import cast
 
@@ -117,7 +123,9 @@ class CSRFProtectMiddleware(BaseHTTPMiddleware):
                 row = session.execute(
                     select(AuthSession).where(AuthSession.token_hash == token_digest(raw_token))
                 ).scalar_one_or_none()
-                return cast("AuthSession | None", row)
+                if row is None or row.is_revoked or row.is_expired:
+                    return None
+                return cast("AuthSession", row)
         except Exception:
             return None
 

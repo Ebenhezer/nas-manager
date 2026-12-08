@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, Integer, String, func
+from sqlalchemy import BigInteger, DateTime, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, utcnow_naive
@@ -57,6 +57,11 @@ class PublicUploadFile(Base):
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
     size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Phase 18: where the file was stored. NULL = the internal drop folder
+    # (hashed per-uploader layout); otherwise the location JSON (see
+    # app.services.public_locations) and the path inside that folder.
+    location: Mapped[str | None] = mapped_column(Text, nullable=True)
+    stored_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
