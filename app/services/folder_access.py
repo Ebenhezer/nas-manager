@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import false, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -350,6 +350,129 @@ def system_scope(session: Session, settings: Settings, root: Path) -> Scope:
     """A scope that may do anything (worker bookkeeping)."""
     viewer = Viewer(user_id=None, group_ids=frozenset(), is_admin=True)
     return Scope(session, settings, viewer, location_of(settings, root))
+
+
+# ---------------------------------------------------------------------------
+# Folders shared with a user (Phase 23)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SharedFolder:
+    """A folder someone shared with the user, as the Files page opens it.
+
+    ``folder`` is the jail for every file operation; ``base`` (the NAS root
+    or USB drive it is on) is where its rules live, so scopes are built on
+    ``base`` and private folders inside it stay private."""
+
+    base: Path
+    folder: Path
+    rel: str
+    can_edit: bool
+    location_kind: str
+    location_label: str
+
+
+def shared_with(
+    session: Session, settings: Settings, user: User | None, permissions: frozenset[str]
+) -> list[SharedFolder]:
+    """The restricted folders ``user`` owns or is named on (directly or via
+    a group), that every rule above them lets the user open. USB folders
+    count only while their drive is plugged in. A folder inside another one
+    in the list is left out: it is reached through the outer one."""
+    viewer = viewer_for(session, user, permissions)
+    if viewer.user_id is None:
+        return []
+    named = select(FolderRuleGrant.rule_id).where(
+        or_(
+            FolderRuleGrant.user_id == viewer.user_id,
+            FolderRuleGrant.group_id.in_(viewer.group_ids) if viewer.group_ids else false(),
+        )
+    )
+    rules = list(
+        session.execute(
+            select(FolderRule)
+            .where(
+                FolderRule.restricted.is_(True),
+                or_(FolderRule.owner_user_id == viewer.user_id, FolderRule.id.in_(named)),
+            )
+            .order_by(FolderRule.id)
+        ).scalars()
+    )
+    if not rules:
+        return []
+    # (kind, key) -> (base folder, label, writable)
+    bases: dict[tuple[str, str], tuple[Path, str, bool]] = {}
+    for root in settings.resolved_file_roots:
+        resolved = root.resolve(strict=False)
+        bases[(LOCATION_NAS, str(resolved))] = (resolved, f"NAS: {resolved.name or resolved}", True)
+    if any(rule.location_kind == LOCATION_REMOVABLE for rule in rules):
+        from app.services import removable
+
+        for drive in removable.list_drives(settings):
+            ident = removable.drive_id(drive.root)
+            if ident:
+                bases[(LOCATION_REMOVABLE, ident)] = (
+                    Path(drive.root).resolve(strict=False),
+                    f"USB: {drive.label}",
+                    drive.writable,
+                )
+    scopes: dict[tuple[str, str], Scope] = {}
+    found: list[SharedFolder] = []
+    for rule in rules:
+        where = (rule.location_kind, rule.location_key)
+        if where not in bases:
+            continue
+        base, label, writable = bases[where]
+        if where not in scopes:
+            scopes[where] = Scope(session, settings, viewer, LocationRef(*where, base))
+        scope = scopes[where]
+        rel = normalize(rule.path)
+        if not rel or not scope.can_read(rel):
+            continue
+        folder = base / rel
+        # Never a symlink, nor reached through one: the folder is a jail root.
+        if folder.is_symlink() or not folder.is_dir() or folder.resolve(strict=False) != folder:
+            continue
+        found.append(
+            SharedFolder(
+                base=base,
+                folder=folder,
+                rel=rel,
+                can_edit=writable and scope.can_edit(rel),
+                location_kind=rule.location_kind,
+                location_label=label,
+            )
+        )
+    found.sort(key=lambda item: (str(item.base), len(item.rel)))
+    outermost: list[SharedFolder] = []
+    for item in found:
+        # Rules intersect, so an inner folder never allows more than its parent.
+        if not any(
+            other.base == item.base and _inside(_key(item.rel), _key(other.rel))
+            for other in outermost
+        ):
+            outermost.append(item)
+    outermost.sort(key=lambda item: (item.folder.name.casefold(), item.location_label))
+    return outermost
+
+
+def find_shared(
+    session: Session,
+    settings: Settings,
+    user: User | None,
+    permissions: frozenset[str],
+    root_str: str,
+) -> SharedFolder | None:
+    """The folder shared with ``user`` that ``root_str`` names, if any. Only
+    the user's own shared folders can match, so other paths can't be probed."""
+    if not root_str:
+        return None
+    candidate = Path(root_str).expanduser().resolve(strict=False)
+    for item in shared_with(session, settings, user, permissions):
+        if item.folder == candidate:
+            return item
+    return None
 
 
 # ---------------------------------------------------------------------------

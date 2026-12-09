@@ -175,11 +175,13 @@ def files_page(
     if redirect is not None:
         return redirect
     # NAS folders need files:read; USB drives (Phase 16) need removable:read;
-    # the public share folder (Phase 17) needs public_share:read.
-    readable = {"files:read", "removable:read", "public_share:read"}
+    # the public share folder (Phase 17) needs public_share:read; folders
+    # shared with the user (Phase 23) need files:shared.
+    readable = {"files:read", "removable:read", "public_share:read", "files:shared"}
     if current is None or not (readable & set(current.permissions)):
         raise UnauthorizedError(
-            "Missing required permission: files:read, removable:read or public_share:read"
+            "Missing required permission: files:read, removable:read, public_share:read"
+            " or files:shared"
         )
     return templates.TemplateResponse(request, "files.html", _page_context(request, current))
 

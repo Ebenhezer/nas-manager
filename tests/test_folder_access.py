@@ -463,7 +463,7 @@ def test_share_targets_list_names_only(
     body = clients["alice"].get(f"{API}/share-targets").json()
     names = {u["username"]: u for u in body["users"]}
     assert "alice" not in names and {"bob", "carol", "dave", "victor"} <= set(names)
-    assert names["victor"]["can_use_files"] is False
+    assert names["victor"]["can_use_files"] is True  # files:shared (Phase 23)
     assert names["bob"]["can_use_files"] is True
     assert all("email" not in u for u in body["users"])
     assert [g["name"] for g in body["groups"]] == ["editors"]

@@ -8,10 +8,11 @@
 <div id="files-root" class="mx-explorer"
      data-can-read-nas="{{ 'true' if can('files:read') else 'false' }}"
      data-can-read-usb="{{ 'true' if can('removable:read') else 'false' }}"
+     data-can-open-shared="{{ 'true' if can('files:shared') else 'false' }}"
      data-files-admin="{{ 'true' if can('files:admin') else 'false' }}"
      data-username="{{ user.username }}">
 
-  <!-- Locations: NAS folders and plugged-in USB drives -->
+  <!-- Locations: folders shared with you, NAS folders and plugged-in USB drives -->
   <aside class="offcanvas-lg offcanvas-start mx-nav" id="fx-nav" tabindex="-1" aria-label="Locations">
     <div class="offcanvas-header d-lg-none">
       <h2 class="offcanvas-title h6 mb-0">Locations</h2>

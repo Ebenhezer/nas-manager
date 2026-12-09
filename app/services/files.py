@@ -78,18 +78,22 @@ def resolve_location(
     *,
     allow_removable: bool = False,
     public_root: Path | None = None,
+    shared_root: Path | None = None,
 ) -> Path:
     """A configured root, or (only when the caller checked ``removable:*``) a
     plugged-in USB drive (Phase 16), or (only when the caller checked
     ``public_share:*`` and passes the share's current folder as
-    ``public_root``) the public share (Phase 17/18). Other features keep
-    using ``resolve_root``, so neither can become a share or library."""
+    ``public_root``) the public share (Phase 17/18), or (only when the
+    caller found it among the folders shared with them and passes it as
+    ``shared_root``) one shared folder, which is then the jail (Phase 23).
+    Other features keep using ``resolve_root``, so none of these can become
+    a share or library."""
     try:
         return resolve_root(settings, root_str)
     except NotFoundError:
-        if public_root is not None:
-            candidate = Path(root_str or "").expanduser().resolve(strict=False)
-            if candidate == public_root.resolve(strict=False):
+        candidate = Path(root_str or "").expanduser().resolve(strict=False)
+        for extra in (public_root, shared_root):
+            if extra is not None and candidate == extra.resolve(strict=False):
                 return candidate
         if not allow_removable:
             raise
@@ -109,10 +113,37 @@ def is_synced_root(settings: Settings, root: Path) -> bool:
     return any(resolved == r.resolve(strict=False) for r in settings.resolved_file_roots)
 
 
-def _journal(session: Session, settings: Settings, root: Path, **change: object) -> None:
-    """Record a change for mobile sync clients (``is_synced_root`` only)."""
-    if is_synced_root(settings, root):
-        sync.record_change(session, root=str(root), **change)  # type: ignore[arg-type]
+def sync_root_of(settings: Settings, folder: Path) -> Path | None:
+    """The configured file root that is or holds ``folder`` (or ``None``)."""
+    resolved = folder.expanduser().resolve(strict=False)
+    for root in settings.resolved_file_roots:
+        base = root.resolve(strict=False)
+        if resolved == base or resolved.is_relative_to(base):
+            return base
+    return None
+
+
+def _journal(
+    session: Session, settings: Settings, root: Path, *, nested: bool = False, **change: object
+) -> None:
+    """Record a change for mobile sync clients (``is_synced_root`` only).
+
+    With ``nested`` (a shared folder opened as its own root, Phase 23) the
+    change is recorded against the configured root holding ``root``, with
+    the paths made relative to it, which is what sync clients mirror."""
+    if not nested:
+        if is_synced_root(settings, root):
+            sync.record_change(session, root=str(root), **change)  # type: ignore[arg-type]
+        return
+    base = sync_root_of(settings, root)
+    if base is None:
+        return
+    prefix = root.expanduser().resolve(strict=False).relative_to(base)
+    for field in ("path", "old_path"):
+        value = change.get(field)
+        if isinstance(value, str):
+            change[field] = (prefix / value).as_posix()
+    sync.record_change(session, root=str(base), **change)  # type: ignore[arg-type]
 
 
 def resolve_in_root(root: Path, rel_path: str) -> Path:
@@ -163,11 +194,16 @@ def list_dir(
     root_str: str,
     allow_removable: bool = False,
     public_root: Path | None = None,
+    shared_root: Path | None = None,
     rel_path: str,
     scope: Scope | None = None,
 ) -> tuple[str, str, list[FileEntry]]:
     root = resolve_location(
-        settings, root_str, allow_removable=allow_removable, public_root=public_root
+        settings,
+        root_str,
+        allow_removable=allow_removable,
+        public_root=public_root,
+        shared_root=shared_root,
     )
     target = resolve_in_root(root, rel_path)
     if scope is not None:
@@ -206,13 +242,18 @@ def download_path(
     root_str: str,
     allow_removable: bool = False,
     public_root: Path | None = None,
+    shared_root: Path | None = None,
     rel_path: str,
     actor: User,
     context: dict[str, str | None] | None = None,
     scope: Scope | None = None,
 ) -> Path:
     root = resolve_location(
-        settings, root_str, allow_removable=allow_removable, public_root=public_root
+        settings,
+        root_str,
+        allow_removable=allow_removable,
+        public_root=public_root,
+        shared_root=shared_root,
     )
     target = resolve_in_root(root, rel_path)
     if scope is not None:
@@ -240,6 +281,7 @@ def prepare_upload_target(
     root_str: str,
     allow_removable: bool = False,
     public_root: Path | None = None,
+    shared_root: Path | None = None,
     rel_dir: str,
     filename: str,
     overwrite: bool,
@@ -247,7 +289,11 @@ def prepare_upload_target(
 ) -> tuple[Path, Path]:
     """Validate an upload destination and return ``(root, target)``."""
     root = resolve_location(
-        settings, root_str, allow_removable=allow_removable, public_root=public_root
+        settings,
+        root_str,
+        allow_removable=allow_removable,
+        public_root=public_root,
+        shared_root=shared_root,
     )
     directory = resolve_in_root(root, rel_dir)
     if scope is not None:
@@ -272,6 +318,7 @@ def upload(
     root_str: str,
     allow_removable: bool = False,
     public_root: Path | None = None,
+    shared_root: Path | None = None,
     rel_dir: str,
     filename: str,
     source: BinaryIO,
@@ -285,11 +332,14 @@ def upload(
         root_str=root_str,
         allow_removable=allow_removable,
         public_root=public_root,
+        shared_root=shared_root,
         rel_dir=rel_dir,
         filename=filename,
         overwrite=overwrite,
         scope=scope,
     )
+    # A shared folder inside a NAS root journals against that root (Phase 23).
+    journal_root = sync_root_of(settings, root) if shared_root is not None else None
     temporary = target.parent / f"{_UPLOAD_TMP_PREFIX}{uuid.uuid4().hex}.part"
     total = 0
     try:
@@ -317,7 +367,8 @@ def upload(
         overwrite=overwrite,
         actor=actor,
         context=context,
-        journal=is_synced_root(settings, root),
+        journal=is_synced_root(settings, root) or journal_root is not None,
+        journal_root=journal_root,
     )
 
 
@@ -332,6 +383,7 @@ def commit_staged(
     actor: User,
     context: dict[str, str | None] | None = None,
     journal: bool = True,
+    journal_root: Path | None = None,
 ) -> FileEntry:
     """Move a fully written temp file into place, then audit and journal it.
 
@@ -369,10 +421,13 @@ def commit_staged(
         commit=False,
     )
     if journal:
+        journal_path = rel_path
+        if journal_root is not None:
+            journal_path = target.resolve(strict=False).relative_to(journal_root).as_posix()
         sync.record_change(
             session,
-            root=str(root),
-            path=rel_path,
+            root=str(journal_root or root),
+            path=journal_path,
             kind=CHANGE_MODIFIED if existed else CHANGE_CREATED,
             size_bytes=size,
             actor=actor,
@@ -388,6 +443,7 @@ def mkdir(
     root_str: str,
     allow_removable: bool = False,
     public_root: Path | None = None,
+    shared_root: Path | None = None,
     rel_path: str,
     name: str,
     actor: User,
@@ -401,7 +457,11 @@ def mkdir(
     (Phase 22); a folder that can't be given the chosen visibility is
     removed again rather than left visible to everyone."""
     root = resolve_location(
-        settings, root_str, allow_removable=allow_removable, public_root=public_root
+        settings,
+        root_str,
+        allow_removable=allow_removable,
+        public_root=public_root,
+        shared_root=shared_root,
     )
     parent = resolve_in_root(root, rel_path)
     if scope is not None:
@@ -457,7 +517,14 @@ def mkdir(
         commit=False,
     )
     _journal(
-        session, settings, root, path=rel_path_new, kind=CHANGE_CREATED, is_dir=True, actor=actor
+        session,
+        settings,
+        root,
+        nested=shared_root is not None,
+        path=rel_path_new,
+        kind=CHANGE_CREATED,
+        is_dir=True,
+        actor=actor,
     )
     session.commit()
     entry = _entry_for(target, root)
@@ -476,6 +543,7 @@ def rename(
     root_str: str,
     allow_removable: bool = False,
     public_root: Path | None = None,
+    shared_root: Path | None = None,
     rel_path: str,
     new_name: str,
     actor: User,
@@ -483,7 +551,11 @@ def rename(
     scope: Scope | None = None,
 ) -> FileEntry:
     root = resolve_location(
-        settings, root_str, allow_removable=allow_removable, public_root=public_root
+        settings,
+        root_str,
+        allow_removable=allow_removable,
+        public_root=public_root,
+        shared_root=shared_root,
     )
     source = resolve_in_root(root, rel_path)
     if source == root.resolve(strict=False):
@@ -531,6 +603,7 @@ def rename(
         session,
         settings,
         root,
+        nested=shared_root is not None,
         path=rel_path_new,
         old_path=rel_path_old,
         kind=CHANGE_RENAMED,
@@ -548,6 +621,7 @@ def delete(
     root_str: str,
     allow_removable: bool = False,
     public_root: Path | None = None,
+    shared_root: Path | None = None,
     rel_path: str,
     recursive: bool,
     actor: User,
@@ -555,7 +629,11 @@ def delete(
     scope: Scope | None = None,
 ) -> None:
     root = resolve_location(
-        settings, root_str, allow_removable=allow_removable, public_root=public_root
+        settings,
+        root_str,
+        allow_removable=allow_removable,
+        public_root=public_root,
+        shared_root=shared_root,
     )
     target = resolve_in_root(root, rel_path)
     if target == root.resolve(strict=False):
@@ -610,6 +688,7 @@ def delete(
         session,
         settings,
         root,
+        nested=shared_root is not None,
         path=str(target.relative_to(root.resolve(strict=False))),
         kind=CHANGE_DELETED,
         is_dir=is_dir,
@@ -625,12 +704,17 @@ def search(
     root_str: str,
     allow_removable: bool = False,
     public_root: Path | None = None,
+    shared_root: Path | None = None,
     query: str,
     limit: int | None = None,
     scope: Scope | None = None,
 ) -> tuple[str, str, list[FileEntry]]:
     root = resolve_location(
-        settings, root_str, allow_removable=allow_removable, public_root=public_root
+        settings,
+        root_str,
+        allow_removable=allow_removable,
+        public_root=public_root,
+        shared_root=shared_root,
     )
     needle = query.strip().lower()
     if not needle:

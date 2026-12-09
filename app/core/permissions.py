@@ -23,6 +23,7 @@ PERMISSIONS: list[str] = [
     "files:read",
     "files:write",
     "files:admin",
+    "files:shared",
     "samba:read",
     "samba:write",
     "uploads:read",
@@ -59,9 +60,13 @@ ROLE_DESCRIPTIONS: dict[str, str] = {
         " and system monitoring and alerts (view only)"
         ", backup repositories, jobs, runs and snapshots (view only; never restore)"
         "; their own photo and video library; plugged-in USB drives (copy to and from)"
-        "; the public share folder (view only)."
+        "; the public share folder (view only)"
+        "; files and folders an admin shares with them."
     ),
-    "viewer": "Read-only access to the dashboard; their own photo and video library.",
+    "viewer": (
+        "Read-only access to the dashboard; their own photo and video library"
+        "; files and folders an admin shares with them (any file type)."
+    ),
 }
 
 ROLE_DEFAULT_PERMISSIONS: dict[str, list[str]] = {
@@ -84,8 +89,9 @@ ROLE_DEFAULT_PERMISSIONS: dict[str, list[str]] = {
         "removable:read",
         "removable:write",
         "public_share:read",
+        "files:shared",
     ],
-    "viewer": ["dashboard:read", "media:read", "media:write"],
+    "viewer": ["dashboard:read", "media:read", "media:write", "files:shared"],
 }
 
 # Roles created by migrations that cannot be renamed or deleted by the API.

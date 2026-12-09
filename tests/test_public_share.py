@@ -338,6 +338,7 @@ def test_admin_sees_public_location_and_uploads_nested_folders(
             "label": "Public",
             "kind": "public",
             "writable": True,
+            "where": None,
             "fstype": None,
             "device": None,
             "total_bytes": None,
@@ -457,7 +458,8 @@ def test_viewer_has_no_public_location_and_page_hides_nothing_private(
             ).status_code
             == 200
         )
-        assert client.get("/api/v1/files/locations").status_code == 403
+        # Viewers reach only folders shared with them (Phase 23): no public share.
+        assert client.get("/api/v1/files/locations").json() == []
         # The public page never renders the signed-in user's details.
         page = client.get("/public")
         assert page.status_code == 200

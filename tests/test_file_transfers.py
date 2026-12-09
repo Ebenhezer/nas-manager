@@ -149,9 +149,10 @@ def test_permissions_split_nas_and_usb(
         assert denied.status_code == 403
         assert olive.get(f"{API}/roots").status_code == 403
     with user_client(app, "vic") as vic:
-        assert vic.get(f"{API}/locations").status_code == 403
+        # A viewer opens only folders shared with them (Phase 23): none here.
+        assert vic.get(f"{API}/locations").json() == []
         assert vic.get(f"{API}/list", params={"root": stick}).status_code == 403
-        assert vic.get("/files").status_code in (401, 403)
+        assert vic.get("/files").status_code == 200
     with user_client(app, "olive") as olive:
         assert olive.get("/files").status_code == 200
 

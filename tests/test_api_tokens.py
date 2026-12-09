@@ -159,6 +159,7 @@ def test_cannot_grant_scopes_beyond_own_permissions(app: FastAPI, admin_user: Us
         headers = {"X-CSRF-Token": client.cookies["nas_csrf"]}
         assert client.get("/api/v1/tokens/scopes").json()["scopes"] == [
             "dashboard:read",
+            "files:shared",
             "media:read",
             "media:write",
         ]

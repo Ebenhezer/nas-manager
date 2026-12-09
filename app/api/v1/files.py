@@ -3,11 +3,12 @@
 NAS locations (the configured file roots) need ``files:read`` /
 ``files:write``; plugged-in USB drives (Phase 16) need ``removable:read`` /
 ``removable:write``; the public share folder (Phase 17) needs
-``public_share:read`` / ``public_share:write``. Which one applies depends on the ``root`` a request
-names, so the check happens per request (``_access``) rather than in a
-route dependency. Copy/move jobs (``/files/transfers``) need read access to
-every source and write access to the destination (and to the sources for a
-move).
+``public_share:read`` / ``public_share:write``; a folder someone shared
+with the caller (Phase 23) needs ``files:shared`` and is opened as its own
+root. Which one applies depends on the ``root`` a request names, so the
+check happens per request (``_access``) rather than in a route dependency.
+Copy/move jobs (``/files/transfers``) need read access to every source and
+write access to the destination (and to the sources for a move).
 
 Inside a location, private and shared folders (Phase 22) narrow this
 further: every route builds a ``folder_access.Scope`` for the caller, and a
@@ -17,6 +18,7 @@ folder they may not open is reported as not found.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict
 
@@ -36,6 +38,7 @@ from app.core.config import Settings
 from app.core.errors import BadRequestError, ConflictError, NotFoundError
 from app.db.dependencies import get_db
 from app.models.file_transfer import FileTransfer
+from app.models.folder_rule import LOCATION_NAS, LOCATION_REMOVABLE
 from app.schemas.files import (
     DeleteRequest,
     FileEntry,
@@ -69,8 +72,12 @@ from app.services.file_transfers import Location, TransferManager
 
 router = APIRouter(prefix="/files", tags=["files"])
 
-ANY_READ = require_any_permission("files:read", "removable:read", "public_share:read")
-ANY_WRITE = require_any_permission("files:write", "removable:write", "public_share:write")
+ANY_READ = require_any_permission(
+    "files:read", "removable:read", "public_share:read", "files:shared"
+)
+ANY_WRITE = require_any_permission(
+    "files:write", "removable:write", "public_share:write", "files:shared"
+)
 
 
 class LocationFlags(TypedDict):
@@ -78,11 +85,35 @@ class LocationFlags(TypedDict):
 
     allow_removable: bool
     public_root: Path | None
+    shared_root: Path | None
+
+
+@dataclass(frozen=True)
+class Access:
+    """``_access``'s answer: the flags for the file service, and for a
+    shared folder (Phase 23) the NAS root or USB drive it is on, which is
+    where its private-folder rules live."""
+
+    flags: LocationFlags
+    shared: folder_access.SharedFolder | None = None
+
+
+def _flags(
+    *,
+    allow_removable: bool = False,
+    public_root: Path | None = None,
+    shared_root: Path | None = None,
+) -> LocationFlags:
+    return {
+        "allow_removable": allow_removable,
+        "public_root": public_root,
+        "shared_root": shared_root,
+    }
 
 
 def _access(
     request: Request, db: Session, current: CurrentUser, root: str, *, write: bool
-) -> LocationFlags:
+) -> Access:
     """Check access to the location ``root`` names; returns the flags the
     file service needs to open it."""
     settings: Settings = request.app.state.settings
@@ -96,8 +127,17 @@ def _access(
         public = public_locations.resolve(db, settings, "share")
         if public is not None and Path(root or "").expanduser().resolve(strict=False) == public:
             check_permission(request, db, current, f"public_share:{access}")
-            return {"allow_removable": False, "public_root": public}
+            return Access(_flags(public_root=public))
         if removable.find_drive(settings, root) is None:
+            # A folder shared with the caller (Phase 23): only their own
+            # shared folders match, so no other path can be probed. Writes
+            # are decided per folder by the scope (a grant may be view-only).
+            shared = folder_access.find_shared(
+                db, settings, current.user, current.permissions, root
+            )
+            if shared is not None:
+                check_permission(request, db, current, "files:shared")
+                return Access(_flags(shared_root=shared.folder), shared)
             if Path(root).parent == settings.removable_mount_dir:
                 raise NotFoundError(
                     "That USB drive is no longer connected", details={"root": root}
@@ -106,17 +146,22 @@ def _access(
             check_permission(request, db, current, f"files:{access}")
             raise
         check_permission(request, db, current, f"removable:{access}")
-        return {"allow_removable": True, "public_root": None}
+        return Access(_flags(allow_removable=True))
     check_permission(request, db, current, f"files:{access}")
-    return {"allow_removable": False, "public_root": None}
+    return Access(_flags())
 
 
 def _scope(
-    request: Request, db: Session, current: CurrentUser, root: str, loc: LocationFlags
+    request: Request, db: Session, current: CurrentUser, root: str, loc: Access
 ) -> folder_access.Scope:
-    """Private/shared folder answers for the caller in the location ``root`` names."""
+    """Private/shared folder answers for the caller in the location ``root``
+    names. A shared folder's scope is built on the NAS root or drive it is
+    on: built on the folder itself, it would see no rules at all."""
     settings: Settings = request.app.state.settings
-    resolved = files.resolve_location(settings, root, **loc)
+    if loc.shared is not None:
+        resolved = loc.shared.base
+    else:
+        resolved = files.resolve_location(settings, root, **loc.flags)
     return folder_access.scope_for(
         db, settings, user=current.user, permissions=current.permissions, root=resolved
     )
@@ -137,8 +182,9 @@ def list_locations(
     current: CurrentUser = Depends(ANY_READ),
     db: Session = Depends(get_db),
 ) -> list[FileLocation]:
-    """NAS roots (``files:read``), the public share (``public_share:read``) and
-    plugged-in USB drives (``removable:read``)."""
+    """NAS roots (``files:read``), the public share (``public_share:read``),
+    folders shared with the caller (``files:shared``) and plugged-in USB
+    drives (``removable:read``)."""
     settings: Settings = request.app.state.settings
     result: list[FileLocation] = []
     if "files:read" in current.permissions:
@@ -161,6 +207,25 @@ def list_locations(
                     label="Public" if internal else f"Public ({where.describe()})",
                     kind="public",
                     writable="public_share:write" in current.permissions,
+                )
+            )
+    if "files:shared" in current.permissions:
+        # Folders shared with the caller (Phase 23), unless the caller can
+        # open the whole NAS root or USB drive they are on anyway.
+        opens = {
+            LOCATION_NAS: "files:read" in current.permissions,
+            LOCATION_REMOVABLE: "removable:read" in current.permissions,
+        }
+        for shared in folder_access.shared_with(db, settings, current.user, current.permissions):
+            if opens.get(shared.location_kind):
+                continue
+            result.append(
+                FileLocation(
+                    root=str(shared.folder),
+                    label=shared.folder.name,
+                    kind="shared",
+                    writable=shared.can_edit,
+                    where=shared.location_label,
                 )
             )
     if "removable:read" in current.permissions:
@@ -193,9 +258,9 @@ def list_files(
     loc = _access(request, db, current, root, write=False)
     scope = _scope(request, db, current, root, loc)
     root_path, rel, entries = files.list_dir(
-        db, settings, root_str=root, **loc, rel_path=path, scope=scope
+        db, settings, root_str=root, **loc.flags, rel_path=path, scope=scope
     )
-    public_root = loc["public_root"]
+    public_root = loc.flags["public_root"]
     if public_root is not None and rel.strip("/") in {"", "."}:
         protected = public_share.protected_in(db, public_root)
         for entry in entries:
@@ -227,7 +292,7 @@ def get_file_content(
         db,
         settings,
         root_str=root,
-        **loc,
+        **loc.flags,
         rel_path=path,
         actor=current.user,
         context=request_audit_context(request),
@@ -251,7 +316,7 @@ def search_files(
         db,
         settings,
         root_str=root,
-        **loc,
+        **loc.flags,
         query=q,
         limit=limit,
         scope=_scope(request, db, current, root, loc),
@@ -275,7 +340,7 @@ def upload_file(
         db,
         settings,
         root_str=root,
-        **loc,
+        **loc.flags,
         rel_dir=path,
         filename=file.filename or "",
         source=file.file,
@@ -299,7 +364,7 @@ def create_directory(
         db,
         settings,
         root_str=payload.root,
-        **loc,
+        **loc.flags,
         rel_path=payload.path,
         name=payload.name,
         actor=current.user,
@@ -323,7 +388,7 @@ def rename_entry(
         db,
         settings,
         root_str=payload.root,
-        **loc,
+        **loc.flags,
         rel_path=payload.path,
         new_name=payload.new_name,
         actor=current.user,
@@ -345,7 +410,7 @@ def delete_entry(
         db,
         settings,
         root_str=payload.root,
-        **loc,
+        **loc.flags,
         rel_path=payload.path,
         recursive=payload.recursive,
         actor=current.user,
@@ -390,7 +455,7 @@ def get_folder_access(
     settings: Settings = request.app.state.settings
     loc = _access(request, db, current, root, write=False)
     scope = _scope(request, db, current, root, loc)
-    resolved = files.resolve_location(settings, root, **loc)
+    resolved = files.resolve_location(settings, root, **loc.flags)
     folder = files.resolve_in_root(resolved, path)
     if not folder.is_dir():
         raise NotFoundError("Folder not found", details={"path": path})
@@ -408,7 +473,7 @@ def set_folder_access(
     settings: Settings = request.app.state.settings
     loc = _access(request, db, current, payload.root, write=True)
     scope = _scope(request, db, current, payload.root, loc)
-    resolved = files.resolve_location(settings, payload.root, **loc)
+    resolved = files.resolve_location(settings, payload.root, **loc.flags)
     folder = files.resolve_in_root(resolved, payload.path)
     if not folder.is_dir():
         raise NotFoundError("Folder not found", details={"path": payload.path})
@@ -458,7 +523,7 @@ def share_targets(
                 id=user.id,
                 username=user.username,
                 display_name=user.display_name,
-                can_use_files=bool({"files:read", "removable:read"} & permissions),
+                can_use_files=bool({"files:read", "removable:read", "files:shared"} & permissions),
             )
         )
     groups = [
@@ -512,9 +577,20 @@ def _location(
     folder holding private folders the caller can't open is refused."""
     settings: Settings = request.app.state.settings
     loc = _access(request, db, current, root, write=write)
-    resolved = files.resolve_location(settings, root, **loc).resolve()
+    resolved = files.resolve_location(settings, root, **loc.flags).resolve()
     target = files.resolve_in_root(resolved, path)  # refuse escapes before queueing
     scope = _scope(request, db, current, root, loc)
+    if loc.shared is not None:
+        # Phase 23: jailed to the shared folder above, then expressed on the
+        # NAS root or drive it is on, so a copy or move carries the rules of
+        # private folders inside it (they live on that location).
+        if write and not destination and target == resolved:
+            raise BadRequestError(
+                "A folder shared with you can't be moved; move what is inside it instead",
+                details={"root": root},
+            )
+        resolved = loc.shared.base
+        path = folder_access.normalize(f"{loc.shared.rel}/{path}")
     if destination:
         scope.require_edit(target)
     else:

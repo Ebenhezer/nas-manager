@@ -63,7 +63,19 @@ function locationName(loc) {
 }
 
 function locationIcon(loc) {
-  return loc.kind === "removable" ? "usb" : loc.kind === "public" ? "globe" : "drive";
+  return { removable: "usb", public: "globe", shared: "users" }[loc.kind] || "drive";
+}
+
+// Transfers report where data really is: for a folder shared with the user
+// (Phase 23) that is the NAS root or drive holding it. Map a root + path
+// back to the innermost location the user has open, and the path inside it.
+function placeOf(root, path = "") {
+  const full = path ? `${root}/${path}` : root;
+  let best = null;
+  for (const loc of state.locations) {
+    if ((full === loc.root || full.startsWith(`${loc.root}/`)) && (!best || loc.root.length > best.root.length)) best = loc;
+  }
+  return best ? { loc: best, path: full.slice(best.root.length).replace(/^\/+/, "") } : null;
 }
 
 // What anyone can open without logging in: the /public page for a folder,
@@ -131,6 +143,7 @@ function renderLocations() {
   const pane = document.getElementById("fx-locations");
   const tree = el("div", { className: "mx-tree", attrs: { role: "tree", "aria-label": "Locations" } });
   const groups = [
+    ["Shared with me", state.locations.filter((loc) => loc.kind === "shared")],
     ["NAS", state.locations.filter((loc) => loc.kind === "nas")],
     ["Shared publicly", state.locations.filter((loc) => loc.kind === "public")],
     ["USB drives", state.locations.filter((loc) => loc.kind === "removable")],
@@ -144,11 +157,12 @@ function renderLocations() {
       const row = el("div", { className: `mx-tree-row fx-location${active ? " is-active" : ""}`, attrs: { role: "treeitem", "aria-selected": active ? "true" : "false" } });
       const link = el(
         "button",
-        { className: "mx-tree-link", attrs: { type: "button", title: loc.root }, on: { click: () => openLocation(loc.root) } },
+        { className: "mx-tree-link", attrs: { type: "button", title: loc.where ? `${loc.label} — ${loc.where}` : loc.root }, on: { click: () => openLocation(loc.root) } },
         icon(locationIcon(loc)),
         el("span", { className: "text-truncate", text: loc.label }),
       );
-      if (!loc.writable) link.append(el("span", { className: "badge text-bg-secondary ms-auto", text: "read-only" }));
+      if (loc.where) link.append(el("small", { className: "text-body-secondary text-truncate ms-1", text: loc.where }));
+      if (!loc.writable) link.append(el("span", { className: "badge text-bg-secondary ms-auto", text: loc.kind === "shared" ? "view only" : "read-only" }));
       row.append(el("span", { className: "mx-tree-caret-space" }), link);
       const meter = usage(loc);
       const wrap = el("div", { className: "fx-location-wrap" }, row);
@@ -311,12 +325,20 @@ function row(entry, index) {
   return tr;
 }
 
+// Nothing to open yet: a user who only gets shared folders (Phase 23)
+// waits for an admin to make one for them.
+function noLocationsText() {
+  return pageRoot.dataset.canOpenShared === "true"
+    ? "No folders have been shared with you yet. Ask an administrator to create one for you."
+    : "There is nothing you can open here yet.";
+}
+
 function render() {
   hideMenu();
   renderBreadcrumb();
   body.replaceChildren(...state.entries.map(row));
   emptyBox.classList.toggle("d-none", state.entries.length > 0);
-  emptyBox.textContent = state.searching ? "No matches." : writable() ? "This folder is empty. Drop files here to upload them." : "This folder is empty.";
+  emptyBox.textContent = !state.root ? noLocationsText() : state.searching ? "No matches." : writable() ? "This folder is empty. Drop files here to upload them." : "This folder is empty.";
   const first = body.querySelector(".fx-row");
   if (first) first.tabIndex = 0;
   renderSelection();
@@ -366,6 +388,7 @@ function renderSelection() {
   const loc = location();
   if (loc && loc.kind === "removable") parts.push(`${formatBytes(loc.free_bytes)} free on the drive`);
   if (loc && loc.kind === "public") parts.push("Public — anyone with the link can view and download");
+  if (loc && loc.kind === "shared") parts.push(`Shared with you${loc.where ? ` · on ${loc.where}` : ""}${loc.writable ? "" : " · view only"}`);
   document.getElementById("fx-public-link").classList.toggle("d-none", !(loc && loc.kind === "public"));
   statusText.textContent = parts.join(" · ");
   renderClipboard();
@@ -634,8 +657,10 @@ const finishedSeen = new Set();
 let initialPoll = true;
 
 function transferLabel(transfer) {
-  const dest = location(transfer.dest_root);
-  const where = `${dest ? locationName(dest) : transfer.dest_root.split("/").pop()}${transfer.dest_path ? ` / ${transfer.dest_path}` : ""}`;
+  const dest = placeOf(transfer.dest_root, transfer.dest_path);
+  const where = dest
+    ? `${locationName(dest.loc)}${dest.path ? ` / ${dest.path}` : ""}`
+    : `${transfer.dest_root.split("/").pop()}${transfer.dest_path ? ` / ${transfer.dest_path}` : ""}`;
   const what = transfer.sources.length === 1 ? `“${transfer.sources[0].path.split("/").pop()}”` : plural(transfer.sources.length, "item");
   return `${transfer.mode === "move" ? "Moving" : "Copying"} ${what} to ${where}`;
 }
@@ -710,8 +735,8 @@ async function pollTransfers() {
     if (ACTIVE.has(transfer.state) || finishedSeen.has(transfer.id)) continue;
     finishedSeen.add(transfer.id);
     if (!initialPoll) {
-      const into = transfer.dest_root === state.root;
-      const from = transfer.mode === "move" && transfer.sources.some((s) => s.root === state.root);
+      const into = placeOf(transfer.dest_root, transfer.dest_path)?.loc.root === state.root;
+      const from = transfer.mode === "move" && transfer.sources.some((s) => placeOf(s.root, s.path)?.loc.root === state.root);
       if (into || from) reload = true;
       if (transfer.state === "done") showInfo(`${transferLabel(transfer).replace(/^Copying/, "Copied").replace(/^Moving/, "Moved")}${transfer.errors.length ? ` (${plural(transfer.errors.length, "problem")})` : ""}.`);
       else if (transfer.state === "failed") showError(`${transferLabel(transfer)} failed: ${transfer.message || "unknown error"}`);
@@ -1056,7 +1081,8 @@ function accessBadge(entry) {
   return null;
 }
 
-// Folders can be private on NAS folders and USB drives, not the public share.
+// Folders can be private on NAS folders, USB drives and inside folders shared
+// with the user (Phase 23), not the public share.
 function canShareHere() {
   const loc = location();
   return Boolean(loc && loc.kind !== "public" && loc.writable);
