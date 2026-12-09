@@ -8,6 +8,10 @@ names, so the check happens per request (``_access``) rather than in a
 route dependency. Copy/move jobs (``/files/transfers``) need read access to
 every source and write access to the destination (and to the sources for a
 move).
+
+Inside a location, private and shared folders (Phase 22) narrow this
+further: every route builds a ``folder_access.Scope`` for the caller, and a
+folder they may not open is reported as not found.
 """
 
 from __future__ import annotations
@@ -29,7 +33,7 @@ from app.api.v1.deps import (
     require_permission,
 )
 from app.core.config import Settings
-from app.core.errors import NotFoundError
+from app.core.errors import BadRequestError, ConflictError, NotFoundError
 from app.db.dependencies import get_db
 from app.models.file_transfer import FileTransfer
 from app.schemas.files import (
@@ -37,15 +41,30 @@ from app.schemas.files import (
     FileEntry,
     FileListing,
     FileLocation,
+    FolderAccess,
+    FolderAccessGrant,
+    FolderAccessUpdate,
+    FolderGrantIn,
     MkdirRequest,
     RenameRequest,
     SearchResult,
+    ShareTargetGroup,
+    ShareTargets,
+    ShareTargetUser,
     TransferCreate,
     TransferItem,
     TransferOut,
     TransferProblem,
 )
-from app.services import file_transfers, files, public_locations, public_share, removable
+from app.services import (
+    audit,
+    file_transfers,
+    files,
+    folder_access,
+    public_locations,
+    public_share,
+    removable,
+)
 from app.services.file_transfers import Location, TransferManager
 
 router = APIRouter(prefix="/files", tags=["files"])
@@ -90,6 +109,17 @@ def _access(
         return {"allow_removable": True, "public_root": None}
     check_permission(request, db, current, f"files:{access}")
     return {"allow_removable": False, "public_root": None}
+
+
+def _scope(
+    request: Request, db: Session, current: CurrentUser, root: str, loc: LocationFlags
+) -> folder_access.Scope:
+    """Private/shared folder answers for the caller in the location ``root`` names."""
+    settings: Settings = request.app.state.settings
+    resolved = files.resolve_location(settings, root, **loc)
+    return folder_access.scope_for(
+        db, settings, user=current.user, permissions=current.permissions, root=resolved
+    )
 
 
 @router.get("/roots", response_model=list[str])
@@ -161,14 +191,26 @@ def list_files(
 ) -> FileListing:
     settings: Settings = request.app.state.settings
     loc = _access(request, db, current, root, write=False)
-    root_path, rel, entries = files.list_dir(db, settings, root_str=root, **loc, rel_path=path)
+    scope = _scope(request, db, current, root, loc)
+    root_path, rel, entries = files.list_dir(
+        db, settings, root_str=root, **loc, rel_path=path, scope=scope
+    )
     public_root = loc["public_root"]
     if public_root is not None and rel.strip("/") in {"", "."}:
         protected = public_share.protected_in(db, public_root)
         for entry in entries:
             if entry.is_dir and protected.match(public_root / entry.name):
                 entry.protected = True
-    return FileListing(root=root_path, path=rel, entries=entries)
+    here = folder_access.normalize(path)
+    info = scope.describe(here) if here else None
+    return FileListing(
+        root=root_path,
+        path=rel,
+        entries=entries,
+        can_edit=scope.can_edit(here),
+        can_manage=bool(info and info["can_manage"]),
+        access=info["access"] if info else None,
+    )
 
 
 @router.get("/content", response_class=FileResponse)
@@ -189,6 +231,7 @@ def get_file_content(
         rel_path=path,
         actor=current.user,
         context=request_audit_context(request),
+        scope=_scope(request, db, current, root, loc),
     )
     return FileResponse(target, filename=target.name, media_type="application/octet-stream")
 
@@ -205,7 +248,13 @@ def search_files(
     settings: Settings = request.app.state.settings
     loc = _access(request, db, current, root, write=False)
     root_path, query, matches = files.search(
-        db, settings, root_str=root, **loc, query=q, limit=limit
+        db,
+        settings,
+        root_str=root,
+        **loc,
+        query=q,
+        limit=limit,
+        scope=_scope(request, db, current, root, loc),
     )
     return SearchResult(root=root_path, query=query, matches=matches)
 
@@ -233,6 +282,7 @@ def upload_file(
         overwrite=overwrite,
         actor=current.user,
         context=request_audit_context(request),
+        scope=_scope(request, db, current, root, loc),
     )
 
 
@@ -254,6 +304,9 @@ def create_directory(
         name=payload.name,
         actor=current.user,
         context=request_audit_context(request),
+        scope=_scope(request, db, current, payload.root, loc),
+        visibility=payload.visibility,
+        grants=_grants(payload.grants),
     )
 
 
@@ -275,6 +328,7 @@ def rename_entry(
         new_name=payload.new_name,
         actor=current.user,
         context=request_audit_context(request),
+        scope=_scope(request, db, current, payload.root, loc),
     )
 
 
@@ -296,7 +350,122 @@ def delete_entry(
         recursive=payload.recursive,
         actor=current.user,
         context=request_audit_context(request),
+        scope=_scope(request, db, current, payload.root, loc),
     )
+
+
+# ---------------------------------------------------------------------------
+# Private and shared folders (Phase 22)
+# ---------------------------------------------------------------------------
+
+
+def _grants(items: list[FolderGrantIn]) -> list[folder_access.GrantSpec]:
+    return [
+        folder_access.GrantSpec(user_id=g.user_id, group_id=g.group_id, can_edit=g.can_edit)
+        for g in items
+    ]
+
+
+def _folder_access_out(root: str, info: dict[str, object]) -> FolderAccess:
+    return FolderAccess(
+        root=root,
+        path=str(info["path"]),
+        visibility=info["visibility"],  # type: ignore[arg-type]
+        owner=info["owner"],  # type: ignore[arg-type]
+        owner_user_id=info["owner_user_id"],  # type: ignore[arg-type]
+        grants=[FolderAccessGrant(**g) for g in info["grants"]],  # type: ignore[attr-defined]
+        can_manage=bool(info["can_manage"]),
+    )
+
+
+@router.get("/access", response_model=FolderAccess)
+def get_folder_access(
+    request: Request,
+    root: str = Query(...),
+    path: str = Query(..., min_length=1),
+    current: CurrentUser = Depends(ANY_READ),
+    db: Session = Depends(get_db),
+) -> FolderAccess:
+    """Who can see a folder: everyone, only its owner, or chosen people and groups."""
+    settings: Settings = request.app.state.settings
+    loc = _access(request, db, current, root, write=False)
+    scope = _scope(request, db, current, root, loc)
+    resolved = files.resolve_location(settings, root, **loc)
+    folder = files.resolve_in_root(resolved, path)
+    if not folder.is_dir():
+        raise NotFoundError("Folder not found", details={"path": path})
+    return _folder_access_out(str(resolved), folder_access.access_info(scope, folder))
+
+
+@router.put("/access", response_model=FolderAccess)
+def set_folder_access(
+    payload: FolderAccessUpdate,
+    request: Request,
+    current: CurrentUser = Depends(ANY_WRITE),
+    db: Session = Depends(get_db),
+) -> FolderAccess:
+    """Change who can see a folder (its owner, or ``files:admin``)."""
+    settings: Settings = request.app.state.settings
+    loc = _access(request, db, current, payload.root, write=True)
+    scope = _scope(request, db, current, payload.root, loc)
+    resolved = files.resolve_location(settings, payload.root, **loc)
+    folder = files.resolve_in_root(resolved, payload.path)
+    if not folder.is_dir():
+        raise NotFoundError("Folder not found", details={"path": payload.path})
+    before, rule = folder_access.set_access(
+        scope,
+        folder,
+        visibility=payload.visibility,
+        grants=_grants(payload.grants),
+        owner=current.user,
+    )
+    after = folder_access.snapshot(rule)
+    rel = scope.rel_of(folder)
+    audit.record_audit_event(
+        db,
+        event=audit.FILE_ACCESS_CHANGED,
+        category=audit.CATEGORY_FILE,
+        actor=current.user,
+        target_type="directory",
+        target_id=rel,
+        details={"root": str(resolved), "path": rel, "before": before, "after": after},
+        **request_audit_context(request),
+        commit=False,
+    )
+    db.commit()
+    scope.reload()
+    return _folder_access_out(str(resolved), folder_access.access_info(scope, folder))
+
+
+@router.get("/share-targets", response_model=ShareTargets)
+def share_targets(
+    current: CurrentUser = Depends(ANY_WRITE),
+    db: Session = Depends(get_db),
+) -> ShareTargets:
+    """People and groups a folder can be shared with (names only, never email)."""
+    from app.models import Group, User
+    from app.services.security import effective_permissions_for_user
+
+    users = []
+    for user in db.execute(
+        select(User).where(User.is_active.is_(True)).order_by(User.username)
+    ).scalars():
+        if user.id == current.user.id:
+            continue
+        permissions = effective_permissions_for_user(db, user)
+        users.append(
+            ShareTargetUser(
+                id=user.id,
+                username=user.username,
+                display_name=user.display_name,
+                can_use_files=bool({"files:read", "removable:read"} & permissions),
+            )
+        )
+    groups = [
+        ShareTargetGroup(id=group.id, name=group.name)
+        for group in db.execute(select(Group).order_by(Group.name)).scalars()
+    ]
+    return ShareTargets(users=users, groups=groups)
 
 
 # ---------------------------------------------------------------------------
@@ -329,13 +498,35 @@ def _transfer_out(row: FileTransfer) -> TransferOut:
 
 
 def _location(
-    request: Request, db: Session, current: CurrentUser, root: str, path: str, *, write: bool
-) -> Location:
+    request: Request,
+    db: Session,
+    current: CurrentUser,
+    root: str,
+    path: str,
+    *,
+    write: bool,
+    destination: bool = False,
+) -> tuple[Location, folder_access.Scope]:
+    """Resolve one end of a copy/move and check the caller may use it: read
+    a source (edit it, for a move), edit the destination folder. A source
+    folder holding private folders the caller can't open is refused."""
     settings: Settings = request.app.state.settings
     loc = _access(request, db, current, root, write=write)
     resolved = files.resolve_location(settings, root, **loc).resolve()
-    files.resolve_in_root(resolved, path)  # refuse escapes before queueing
-    return Location(root=resolved, rel=path.strip("/"))
+    target = files.resolve_in_root(resolved, path)  # refuse escapes before queueing
+    scope = _scope(request, db, current, root, loc)
+    if destination:
+        scope.require_edit(target)
+    else:
+        lexical = resolved / path.strip("/")
+        if write:
+            scope.require_edit(lexical.parent)
+        scope.require_read(lexical)
+        if lexical.is_dir() and not lexical.is_symlink():
+            if write:
+                scope.require_edit(lexical)
+            scope.require_subtree(lexical, edit=write)
+    return Location(root=resolved, rel=path.strip("/")), scope
 
 
 def _own_transfer(db: Session, current: CurrentUser, transfer_id: int) -> FileTransfer:
@@ -356,11 +547,30 @@ def create_transfer(
     """Copy or move files and folders between NAS folders and USB drives."""
     settings: Settings = request.app.state.settings
     move = payload.mode == "move"
-    sources = [
+    resolved_sources = [
         _location(request, db, current, item.root, item.path, write=move)
         for item in payload.sources
     ]
-    destination = _location(request, db, current, payload.dest_root, payload.dest_path, write=True)
+    destination, dest_scope = _location(
+        request, db, current, payload.dest_root, payload.dest_path, write=True, destination=True
+    )
+    sources = [source for source, _ in resolved_sources]
+    for source, scope in resolved_sources:
+        # Phase 22: a private folder keeps its rules where it goes, so it
+        # can't go where rules don't exist or be merged into another folder.
+        if not (source.rel and scope.has_restricted(source.path)):
+            continue
+        if dest_scope.location is None:
+            raise BadRequestError(
+                "Private or shared folders can't be copied or moved into the public share",
+                details={"path": source.rel},
+            )
+        if (destination.path / source.path.name).exists():
+            raise ConflictError(
+                "A folder with that name already exists there; private folders are never"
+                " merged into another folder",
+                details={"path": source.rel},
+            )
     row = file_transfers.create(
         db,
         settings,

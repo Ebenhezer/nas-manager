@@ -98,6 +98,7 @@ FILE_DOWNLOADED = "file.downloaded"
 FILE_DELETED = "file.deleted"
 FILE_RENAMED = "file.renamed"
 FILE_CREATED_DIR = "file.created_dir"
+FILE_ACCESS_CHANGED = "file.access_changed"
 # Copy/move jobs from the Files page (Phase 16)
 FILE_TRANSFER_STARTED = "file_transfer.started"
 FILE_TRANSFER_FINISHED = "file_transfer.finished"

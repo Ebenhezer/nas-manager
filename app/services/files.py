@@ -13,13 +13,14 @@ upload never appears under the final name.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import stat
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path, PurePath
-from typing import BinaryIO, TypedDict
+from typing import TYPE_CHECKING, BinaryIO, TypedDict
 
 from sqlalchemy.orm import Session
 
@@ -34,6 +35,9 @@ from app.models.file_change import (
 )
 from app.schemas.files import FileEntry
 from app.services import audit, sync
+
+if TYPE_CHECKING:
+    from app.services.folder_access import GrantSpec, Scope
 
 _CHUNK_SIZE = 1024 * 1024
 _UPLOAD_TMP_PREFIX = ".nas-upload-"
@@ -160,18 +164,37 @@ def list_dir(
     allow_removable: bool = False,
     public_root: Path | None = None,
     rel_path: str,
+    scope: Scope | None = None,
 ) -> tuple[str, str, list[FileEntry]]:
     root = resolve_location(
         settings, root_str, allow_removable=allow_removable, public_root=public_root
     )
     target = resolve_in_root(root, rel_path)
+    if scope is not None:
+        scope.require_read(target)
     if not target.is_dir():
         raise BadRequestError("Not a directory", details={"path": rel_path})
-    entries = [
-        _entry_for(child, root)
-        for child in target.iterdir()
-        if not child.name.startswith(TMP_PREFIXES)
-    ]
+    children = [child for child in target.iterdir() if not child.name.startswith(TMP_PREFIXES)]
+    if allow_removable and target == root.resolve(strict=False):
+        from app.services.removable import DRIVE_ID_FILE
+
+        # The drive's id marker (remote sync, private folders) is bookkeeping.
+        children = [child for child in children if child.name != DRIVE_ID_FILE]
+    entries: list[FileEntry] = []
+    if scope is not None:
+        scope.repair(target, children)
+    for child in children:
+        entry = _entry_for(child, root)
+        if scope is not None and entry.is_dir:
+            rel = scope.rel_of(child)
+            if not scope.can_read(rel):
+                continue  # private: not even its name is shown
+            info = scope.describe(rel)
+            entry.access = info["access"]
+            entry.owner = info["owner"]
+            entry.can_manage = info["can_manage"]
+            entry.can_edit = info["can_edit"]
+        entries.append(entry)
     entries.sort(key=lambda entry: (not entry.is_dir, entry.name.lower()))
     return str(root), rel_path, entries
 
@@ -186,11 +209,14 @@ def download_path(
     rel_path: str,
     actor: User,
     context: dict[str, str | None] | None = None,
+    scope: Scope | None = None,
 ) -> Path:
     root = resolve_location(
         settings, root_str, allow_removable=allow_removable, public_root=public_root
     )
     target = resolve_in_root(root, rel_path)
+    if scope is not None:
+        scope.require_read(target)
     if not target.is_file():
         raise NotFoundError("File not found", details={"path": rel_path})
     audit.record_audit_event(
@@ -217,12 +243,15 @@ def prepare_upload_target(
     rel_dir: str,
     filename: str,
     overwrite: bool,
+    scope: Scope | None = None,
 ) -> tuple[Path, Path]:
     """Validate an upload destination and return ``(root, target)``."""
     root = resolve_location(
         settings, root_str, allow_removable=allow_removable, public_root=public_root
     )
     directory = resolve_in_root(root, rel_dir)
+    if scope is not None:
+        scope.require_edit(directory)
     if not directory.is_dir():
         raise BadRequestError("Upload target is not a directory")
     name = sanitize_entry_name(filename)
@@ -249,6 +278,7 @@ def upload(
     overwrite: bool,
     actor: User,
     context: dict[str, str | None] | None = None,
+    scope: Scope | None = None,
 ) -> FileEntry:
     root, target = prepare_upload_target(
         settings,
@@ -258,6 +288,7 @@ def upload(
         rel_dir=rel_dir,
         filename=filename,
         overwrite=overwrite,
+        scope=scope,
     )
     temporary = target.parent / f"{_UPLOAD_TMP_PREFIX}{uuid.uuid4().hex}.part"
     total = 0
@@ -361,11 +392,20 @@ def mkdir(
     name: str,
     actor: User,
     context: dict[str, str | None] | None = None,
+    scope: Scope | None = None,
+    visibility: str | None = None,
+    grants: list[GrantSpec] | None = None,
 ) -> FileEntry:
+    """Create a folder. With ``visibility`` (the New-folder dialog) the
+    caller becomes its owner, and it can be made private or shared at once
+    (Phase 22); a folder that can't be given the chosen visibility is
+    removed again rather than left visible to everyone."""
     root = resolve_location(
         settings, root_str, allow_removable=allow_removable, public_root=public_root
     )
     parent = resolve_in_root(root, rel_path)
+    if scope is not None:
+        scope.require_edit(parent)
     if not parent.is_dir():
         raise BadRequestError("Parent is not a directory")
     safe = sanitize_entry_name(name)
@@ -374,8 +414,37 @@ def mkdir(
         raise ConflictError(
             "A file or directory with that name already exists", details={"name": safe}
         )
+    if (
+        visibility is not None
+        and visibility != "everyone"
+        and (scope is None or scope.location is None)
+    ):
+        raise BadRequestError("Folders here can't be made private")
     target.mkdir()
+    rule = None
+    if visibility is not None and scope is not None and scope.location is not None:
+        from app.services import folder_access
+
+        try:
+            _, rule = folder_access.set_access(
+                scope,
+                target,
+                visibility=visibility,
+                grants=grants or [],
+                owner=actor,
+                creating=True,
+            )
+        except Exception:
+            session.rollback()
+            with contextlib.suppress(OSError):
+                target.rmdir()
+            raise
     rel_path_new = str(target.relative_to(root))
+    details: dict[str, object] = {"root": str(root), "path": rel_path_new}
+    if visibility is not None:
+        from app.services import folder_access
+
+        details.update(folder_access.snapshot(rule) if rule is not None else {})
     audit.record_audit_event(
         session,
         event=audit.FILE_CREATED_DIR,
@@ -383,7 +452,7 @@ def mkdir(
         actor=actor,
         target_type="directory",
         target_id=rel_path_new,
-        details={"root": str(root), "path": rel_path_new},
+        details=details,
         **_audit_ctx(context),
         commit=False,
     )
@@ -391,7 +460,13 @@ def mkdir(
         session, settings, root, path=rel_path_new, kind=CHANGE_CREATED, is_dir=True, actor=actor
     )
     session.commit()
-    return _entry_for(target, root)
+    entry = _entry_for(target, root)
+    if scope is not None:
+        scope.reload()
+        info = scope.describe(scope.rel_of(target))
+        entry.access, entry.owner = info["access"], info["owner"]
+        entry.can_manage, entry.can_edit = info["can_manage"], info["can_edit"]
+    return entry
 
 
 def rename(
@@ -405,6 +480,7 @@ def rename(
     new_name: str,
     actor: User,
     context: dict[str, str | None] | None = None,
+    scope: Scope | None = None,
 ) -> FileEntry:
     root = resolve_location(
         settings, root_str, allow_removable=allow_removable, public_root=public_root
@@ -412,6 +488,13 @@ def rename(
     source = resolve_in_root(root, rel_path)
     if source == root.resolve(strict=False):
         raise BadRequestError("Cannot rename the root directory")
+    old_rule_rel = None
+    if scope is not None:
+        # The entry itself (a symlink is renamed, never followed) and its folder.
+        lexical = root.resolve(strict=False) / rel_path
+        scope.require_edit(lexical.parent)
+        if lexical.is_dir() and not lexical.is_symlink():
+            old_rule_rel = scope.require_edit(lexical)
     if not source.exists():
         raise NotFoundError("Not found", details={"path": rel_path})
     if public_root is not None:
@@ -429,6 +512,10 @@ def rename(
     source.rename(target)
     rel_path_new = str(target.relative_to(root))
     rel_path_old = str(source.relative_to(root))
+    if scope is not None and old_rule_rel is not None:
+        from app.services import folder_access
+
+        folder_access.renamed(scope, old_rule_rel, scope.rel_of(target))
     audit.record_audit_event(
         session,
         event=audit.FILE_RENAMED,
@@ -465,6 +552,7 @@ def delete(
     recursive: bool,
     actor: User,
     context: dict[str, str | None] | None = None,
+    scope: Scope | None = None,
 ) -> None:
     root = resolve_location(
         settings, root_str, allow_removable=allow_removable, public_root=public_root
@@ -472,6 +560,13 @@ def delete(
     target = resolve_in_root(root, rel_path)
     if target == root.resolve(strict=False):
         raise BadRequestError("Cannot delete the root directory")
+    rule_rel = None
+    if scope is not None:
+        lexical = root.resolve(strict=False) / rel_path
+        scope.require_edit(lexical.parent)
+        if lexical.is_dir() and not lexical.is_symlink():
+            rule_rel = scope.require_edit(lexical)
+            scope.require_subtree(lexical, edit=True)
     if not target.exists():
         raise NotFoundError("Not found", details={"path": rel_path})
     protected_id: str | None = None
@@ -507,6 +602,10 @@ def delete(
         from app.services import protected_folders
 
         protected_folders.forget_deleted(session, settings, protected_id)
+    if scope is not None and rule_rel is not None:
+        from app.services import folder_access
+
+        folder_access.deleted(scope, rule_rel)
     _journal(
         session,
         settings,
@@ -528,6 +627,7 @@ def search(
     public_root: Path | None = None,
     query: str,
     limit: int | None = None,
+    scope: Scope | None = None,
 ) -> tuple[str, str, list[FileEntry]]:
     root = resolve_location(
         settings, root_str, allow_removable=allow_removable, public_root=public_root
@@ -538,6 +638,8 @@ def search(
     cap = limit or settings.file_search_limit
     matches: list[FileEntry] = []
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        if scope is not None:
+            scope.prune(Path(dirpath), dirnames)
         for name in dirnames + filenames:
             if name.startswith(TMP_PREFIXES):
                 continue

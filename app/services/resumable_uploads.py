@@ -54,7 +54,7 @@ from app.db.base import utcnow_naive
 from app.models import ApiToken, MediaItem, PublicUploadFile, UploadSession, User
 from app.models.upload_session import TARGET_FILES, TARGET_MEDIA, TARGET_PUBLIC
 from app.schemas.files import FileEntry
-from app.services import audit, files, public_uploads, sync
+from app.services import audit, files, folder_access, public_uploads, sync
 from app.services.media import libraries as media_libraries
 from app.services.media import uploads as media_uploads
 
@@ -104,6 +104,25 @@ def staged_path(settings: Settings, row: UploadSession) -> Path:
     return directory / f"{files.RESUMABLE_TMP_PREFIX}{row.id}.part"
 
 
+def _scope(
+    session: Session,
+    settings: Settings,
+    user: User,
+    permissions: frozenset[str] | None,
+    root: str,
+) -> folder_access.Scope | None:
+    """Private/shared folder checks (Phase 22) for the ``files`` target."""
+    if permissions is None:
+        return None
+    return folder_access.scope_for(
+        session,
+        settings,
+        user=user,
+        permissions=permissions,
+        root=files.resolve_root(settings, root),
+    )
+
+
 def _expiry(settings: Settings) -> timedelta:
     return timedelta(hours=settings.resumable_upload_ttl_hours)
 
@@ -122,6 +141,7 @@ def create_upload(
     overwrite: bool = False,
     sha256: str | None = None,
     context: dict[str, str | None] | None = None,
+    permissions: frozenset[str] | None = None,
 ) -> UploadSession:
     """Validate the destination up front and open an upload session.
 
@@ -156,6 +176,7 @@ def create_upload(
             rel_dir=path,
             filename=filename,
             overwrite=overwrite,
+            scope=_scope(session, settings, user, permissions, root or ""),
         )
         rel_dir = str(final.parent.relative_to(managed_root))
         row = UploadSession(
@@ -348,6 +369,7 @@ def complete_upload(
     actor: User,
     sha256: str | None = None,
     context: dict[str, str | None] | None = None,
+    permissions: frozenset[str] | None = None,
 ) -> FileEntry | PublicUploadFile | MediaItem:
     """Verify and commit a fully received upload into its destination."""
     with _upload_lock(row.id):
@@ -382,6 +404,13 @@ def complete_upload(
             if row.target == TARGET_FILES:
                 root = files.resolve_root(settings, row.root)
                 final = files.resolve_in_root(root, row.rel_dir) / row.filename
+                scope = _scope(session, settings, actor, permissions, row.root)
+                if scope is not None:
+                    try:
+                        scope.require_edit(final.parent)
+                    except Exception:
+                        session.rollback()  # keep the session: access may come back
+                        raise
                 if final.exists() and not row.overwrite:
                     # Keep the bytes: the client may abort or retry later.
                     session.rollback()

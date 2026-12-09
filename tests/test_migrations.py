@@ -106,7 +106,7 @@ def test_current_revision_reports_diverged_rows(migrated_settings: Settings) -> 
         with db.engine.begin() as connection:
             connection.execute(text("INSERT INTO alembic_version (version_num) VALUES ('zzz')"))
         current = get_current_revision(db.engine)
-        assert current == "0020,zzz"
+        assert current == "0021,zzz"
         assert current != get_head_revision(migrated_settings)
     finally:
         db.dispose()
@@ -146,7 +146,7 @@ def test_alembic_cli_runs_from_project_root_and_creates_state_dir(
         timeout=60,
         check=False,
     )
-    assert "0020" in current.stdout + current.stderr
+    assert "0021" in current.stdout + current.stderr
 
 
 def test_phase7_downgrade_and_reupgrade(settings: Settings) -> None:
@@ -344,7 +344,7 @@ def test_phase12_downgrade_and_reupgrade(settings: Settings) -> None:
         assert "config_import_runs" not in inspect(db.engine).get_table_names()
         assert grants(db) == set()
         upgrade_to_head(settings)
-        assert get_current_revision(db.engine) == "0020"
+        assert get_current_revision(db.engine) == "0021"
         assert len(grants(db)) == 2
     finally:
         db.dispose()
@@ -375,7 +375,7 @@ def test_phase13_downgrade_and_reupgrade(settings: Settings) -> None:
         assert "syslog_destinations" not in inspector.get_table_names()
         assert "chain_hash" not in {c["name"] for c in inspector.get_columns("audit_events")}
         upgrade_to_head(settings)
-        assert get_current_revision(db.engine) == "0020"
+        assert get_current_revision(db.engine) == "0021"
         with db.engine.connect() as connection:
             count = connection.execute(text("SELECT count(*) FROM audit_events")).scalar_one()
         assert count == 1
@@ -393,7 +393,7 @@ def test_phase14_downgrade_and_reupgrade(settings: Settings) -> None:
         command.downgrade(alembic_config(settings), "0013")
         assert "media_favorites" not in inspect(db.engine).get_table_names()
         upgrade_to_head(settings)
-        assert get_current_revision(db.engine) == "0020"
+        assert get_current_revision(db.engine) == "0021"
     finally:
         db.dispose()
 
@@ -427,7 +427,7 @@ def test_phase16_downgrade_and_reupgrade(settings: Settings) -> None:
         assert "file_transfers" not in inspect(db.engine).get_table_names()
         assert grants(db) == set()
         upgrade_to_head(settings)
-        assert get_current_revision(db.engine) == "0020"
+        assert get_current_revision(db.engine) == "0021"
     finally:
         db.dispose()
 
@@ -459,7 +459,7 @@ def test_phase17_downgrade_and_reupgrade(settings: Settings) -> None:
         command.downgrade(alembic_config(settings), "0015")
         assert grants(db) == set()
         upgrade_to_head(settings)
-        assert get_current_revision(db.engine) == "0020"
+        assert get_current_revision(db.engine) == "0021"
         assert len(grants(db)) == 4
     finally:
         db.dispose()
@@ -486,7 +486,7 @@ def test_phase18_downgrade_and_reupgrade(settings: Settings) -> None:
         columns = {c["name"] for c in inspect(db.engine).get_columns("public_upload_files")}
         assert "location" not in columns
         upgrade_to_head(settings)
-        assert get_current_revision(db.engine) == "0020"
+        assert get_current_revision(db.engine) == "0021"
         with db.engine.connect() as connection:
             row = connection.execute(
                 text("SELECT location, stored_path FROM public_upload_files")
@@ -526,7 +526,7 @@ def test_phase19_downgrade_and_reupgrade(settings: Settings) -> None:
         assert "protected_folder_grants" not in tables
         assert protect_grants() == set()
         upgrade_to_head(settings)
-        assert get_current_revision(db.engine) == "0020"
+        assert get_current_revision(db.engine) == "0021"
         assert protect_grants() == {"admin"}
     finally:
         db.dispose()
@@ -573,7 +573,7 @@ def test_phase20_downgrade_and_reupgrade(settings: Settings) -> None:
             assert connection.execute(text("SELECT id FROM sync_jobs")).scalars().all() == [1]
             assert connection.execute(text("SELECT count(*) FROM sync_runs")).scalar() == 0
         upgrade_to_head(settings)
-        assert get_current_revision(db.engine) == "0020"
+        assert get_current_revision(db.engine) == "0021"
         with db.engine.connect() as connection:
             kinds = connection.execute(text("SELECT local_kind FROM sync_jobs")).scalars().all()
         assert kinds == ["nas"]
@@ -606,7 +606,44 @@ def test_disks_format_permission_downgrade_and_reupgrade(settings: Settings) -> 
         command.downgrade(alembic_config(settings), "0019")
         assert format_grants() == set()
         upgrade_to_head(settings)
-        assert get_current_revision(db.engine) == "0020"
+        assert get_current_revision(db.engine) == "0021"
         assert format_grants() == {"admin"}
+    finally:
+        db.dispose()
+
+
+def test_folder_access_tables_downgrade_and_reupgrade(settings: Settings) -> None:
+    """0021 adds the private-folder tables and grants files:admin to admin only."""
+    from sqlalchemy import inspect, text
+
+    settings.ensure_directories()
+    upgrade_to_head(settings)
+    db = Database(settings.resolved_database_url)
+
+    def admin_grants() -> set[str]:
+        with db.engine.connect() as connection:
+            return {
+                row[0]
+                for row in connection.execute(
+                    text(
+                        "SELECT r.name FROM role_permissions p JOIN roles r ON r.id = p.role_id "
+                        "WHERE p.permission = 'files:admin'"
+                    )
+                )
+            }
+
+    def tables() -> set[str]:
+        return set(inspect(db.engine).get_table_names())
+
+    try:
+        assert admin_grants() == {"admin"}
+        assert {"folder_rules", "folder_rule_grants"} <= tables()
+        command.downgrade(alembic_config(settings), "0020")
+        db.engine.dispose()
+        assert admin_grants() == set()
+        assert not {"folder_rules", "folder_rule_grants"} & tables()
+        upgrade_to_head(settings)
+        assert get_current_revision(db.engine) == "0021"
+        assert admin_grants() == {"admin"}
     finally:
         db.dispose()

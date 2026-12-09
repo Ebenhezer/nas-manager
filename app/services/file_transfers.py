@@ -43,7 +43,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import Settings
-from app.core.errors import BadRequestError, ConflictError
+from app.core.errors import AppError, BadRequestError, ConflictError
 from app.db.base import utcnow_naive
 from app.models import User
 from app.models.file_change import CHANGE_CREATED, CHANGE_DELETED
@@ -61,7 +61,7 @@ from app.models.file_transfer import (
     TRANSFER_MOVE,
     FileTransfer,
 )
-from app.services import audit, files, public_uploads
+from app.services import audit, files, folder_access, public_uploads
 
 logger = logging.getLogger(__name__)
 
@@ -497,14 +497,37 @@ def execute(
                     run.error(rel, "no longer exists")
                     continue
                 target = dest_dir / path.name
-                if row.mode == TRANSFER_MOVE and run.try_rename(path, target):
+                moving = row.mode == TRANSFER_MOVE
+                # Phase 22: private folders get their rules at the destination
+                # before any file arrives, so they are never briefly public.
+                try:
+                    created = folder_access.clone(
+                        session,
+                        settings,
+                        src_root=source.root,
+                        src_rel=rel,
+                        dst_root=dest_root,
+                        dst_rel=folder_access.normalize(f"{row.dest_path}/{path.name}"),
+                        keep_sharing=moving,
+                        owner_user_id=row.user_id,
+                    )
+                    session.commit()
+                except AppError as exc:
+                    session.rollback()
+                    run.error(rel, exc.message)
+                    continue
+                if moving and run.try_rename(path, target):
+                    folder_access.forget(session, settings, source.root, rel)
                     run.journal(source.root, path, CHANGE_DELETED)
                     run.journal(dest_root, target, CHANGE_CREATED, is_dir=target.is_dir())
                     run.save()
                     continue
                 complete = run.copy_tree(path, target, rel, top_level=True)
-                if row.mode == TRANSFER_MOVE and complete:
+                if moving and complete:
                     run.remove_source(source.root, path)
+                    if not os.path.lexists(path):
+                        folder_access.forget(session, settings, source.root, rel)
+                folder_access.forget_missing(session, settings, dest_root, created)
                 run.save()
         except TransferAborted as exc:
             state, message = exc.state, exc.message

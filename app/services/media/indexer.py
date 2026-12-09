@@ -277,8 +277,11 @@ def scan_library(
         result.complete = False
         logger.warning("media scan could not read a directory", extra={"error": str(error)})
 
+    private = libraries.private_folders(session, settings, library)
     for dirpath, dirnames, filenames in os.walk(base, onerror=walk_error, followlinks=False):
         dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        if private is not None:
+            private.prune(Path(dirpath), dirnames)  # Phase 22: never in a shared gallery
         if stop is not None and stop.is_set():
             result.complete = False
             break

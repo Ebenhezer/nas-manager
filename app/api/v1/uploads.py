@@ -98,6 +98,7 @@ def create_upload(
         overwrite=payload.overwrite,
         sha256=payload.sha256,
         context=request_audit_context(request),
+        permissions=current.permissions,
     )
     response.headers["Location"] = f"/api/v1/uploads/{row.id}"
     _offset_headers(response, row)
@@ -180,6 +181,7 @@ def complete_upload(
         actor=current.user,
         sha256=payload.sha256 if payload is not None else None,
         context=request_audit_context(request),
+        permissions=current.permissions,
     )
     if isinstance(result, FileEntry):
         return UploadCompleted(target=target, file=result)

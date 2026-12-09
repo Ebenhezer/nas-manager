@@ -19,12 +19,25 @@ class FileEntry(BaseModel):
     mode: str
     # Phase 19: a protected folder at the top of the public share.
     protected: bool = False
+    # Phase 22: "private" (owner only) or "shared" (owner + chosen people),
+    # None for a folder everyone can see. ``owner`` is its owner's name.
+    access: Literal["private", "shared"] | None = None
+    owner: str | None = None
+    # May change who sees this folder (its owner, or an admin).
+    can_manage: bool = False
+    # May change its contents (False inside a folder shared view-only).
+    can_edit: bool = True
 
 
 class FileListing(BaseModel):
     root: str
     path: str
     entries: list[FileEntry]
+    # Phase 22: whether the opened folder's contents may be changed, and
+    # its own sharing (for the breadcrumb's Sharing action).
+    can_edit: bool = True
+    can_manage: bool = False
+    access: Literal["private", "shared"] | None = None
 
 
 class SearchResult(BaseModel):
@@ -33,10 +46,64 @@ class SearchResult(BaseModel):
     matches: list[FileEntry]
 
 
+class FolderGrantIn(BaseModel):
+    """One person (``user_id``) or one group (``group_id``) a folder is shared with."""
+
+    user_id: int | None = None
+    group_id: int | None = None
+    can_edit: bool = False
+
+
 class MkdirRequest(BaseModel):
     root: str
     path: str = ""
     name: str = Field(min_length=1, max_length=255)
+    # Phase 22: set by the New-folder dialog (the caller becomes the owner).
+    # Left out, the folder is visible to everyone and has no owner.
+    visibility: Literal["everyone", "private", "shared"] | None = None
+    grants: list[FolderGrantIn] = Field(default_factory=list, max_length=200)
+
+
+class FolderAccessGrant(BaseModel):
+    kind: Literal["user", "group"]
+    id: int
+    name: str
+    can_edit: bool
+
+
+class FolderAccess(BaseModel):
+    root: str
+    path: str
+    visibility: Literal["everyone", "private", "shared"]
+    owner: str | None = None
+    owner_user_id: int | None = None
+    grants: list[FolderAccessGrant] = []
+    can_manage: bool = False
+
+
+class FolderAccessUpdate(BaseModel):
+    root: str
+    path: str = Field(min_length=1)
+    visibility: Literal["everyone", "private", "shared"]
+    grants: list[FolderGrantIn] = Field(default_factory=list, max_length=200)
+
+
+class ShareTargetUser(BaseModel):
+    id: int
+    username: str
+    display_name: str | None = None
+    # False: they can't open the Files page here (no files:read / removable:read).
+    can_use_files: bool = True
+
+
+class ShareTargetGroup(BaseModel):
+    id: int
+    name: str
+
+
+class ShareTargets(BaseModel):
+    users: list[ShareTargetUser]
+    groups: list[ShareTargetGroup]
 
 
 class RenameRequest(BaseModel):

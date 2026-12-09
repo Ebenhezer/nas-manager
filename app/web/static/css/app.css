@@ -1487,3 +1487,15 @@ body.mx-lightbox-open {
 .remote-test-reason {
   max-width: 28rem;
 }
+
+/* Files: private and shared folders (Phase 22) */
+.fx-share-list {
+  max-height: 16rem;
+  overflow-y: auto;
+}
+.fx-access {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-weight: 500;
+}

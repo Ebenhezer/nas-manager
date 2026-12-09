@@ -22,6 +22,7 @@ PERMISSIONS: list[str] = [
     "settings:write",
     "files:read",
     "files:write",
+    "files:admin",
     "samba:read",
     "samba:write",
     "uploads:read",

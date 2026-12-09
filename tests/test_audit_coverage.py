@@ -40,6 +40,7 @@ ROUTE_EVENTS: dict[str, tuple[str, ...]] = {
     "POST /api/v1/files/upload": (A.FILE_UPLOADED,),
     "POST /api/v1/files/mkdir": (A.FILE_CREATED_DIR,),
     "PATCH /api/v1/files/rename": (A.FILE_RENAMED,),
+    "PUT /api/v1/files/access": (A.FILE_ACCESS_CHANGED,),
     "DELETE /api/v1/files": (A.FILE_DELETED,),
     "POST /api/v1/files/transfers": (A.FILE_TRANSFER_STARTED,),
     "POST /api/v1/disks/removable/rescan": (A.DISK_REMOVABLE_RESCAN,),

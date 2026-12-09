@@ -1,7 +1,8 @@
 // Files page: NAS folders, the public share folder (Phase 17) and plugged-in
 // USB drives side by side, with Windows-style selection, copy / cut / paste,
 // drag & drop (files and whole folders) and background copy/move transfers
-// with progress (Phase 16).
+// with progress (Phase 16). Folders can be private to their owner or shared
+// with chosen people and groups (Phase 22).
 
 import { apiFetch, getCsrfToken } from "./api.js";
 import { formatBytes } from "./format.js";
@@ -20,6 +21,8 @@ const emptyBox = document.getElementById("fx-empty");
 const breadcrumb = document.getElementById("fx-breadcrumb");
 const searchInput = document.getElementById("fx-search");
 const statusText = document.getElementById("fx-status");
+const pageRoot = document.getElementById("files-root");
+const isFilesAdmin = pageRoot.dataset.filesAdmin === "true";
 
 const state = {
   locations: [],
@@ -30,6 +33,11 @@ const state = {
   selected: new Set(),
   anchor: -1,
   transfers: [],
+  // The opened folder (Phase 22): may its contents change, may its sharing.
+  canEdit: true,
+  canManage: false,
+  access: null,
+  shareTargets: null,
 };
 
 // ---------------------------------------------------------------------------
@@ -42,7 +50,12 @@ function location(root = state.root) {
 
 function writable() {
   const loc = location();
-  return Boolean(loc && loc.writable);
+  return Boolean(loc && loc.writable && (state.canEdit || state.searching));
+}
+
+// A selected folder may be changed only if it isn't shared with us view-only.
+function entryWritable(entry) {
+  return writable() && entry.can_edit !== false;
 }
 
 function locationName(loc) {
@@ -200,8 +213,14 @@ async function refresh() {
   try {
     const listing = await apiFetch(`${API}/list?${new URLSearchParams({ root: state.root, path: state.path })}`);
     state.entries = listing.entries;
+    state.canEdit = listing.can_edit !== false;
+    state.canManage = Boolean(listing.can_manage);
+    state.access = listing.access || null;
   } catch (error) {
     state.entries = [];
+    state.canEdit = false;
+    state.canManage = false;
+    state.access = null;
     showError(`Could not open the folder: ${error.message}`);
   }
   const visible = new Set(state.entries.map((entry) => entry.path));
@@ -253,6 +272,10 @@ function renderBreadcrumb() {
   });
   if (state.searching) {
     breadcrumb.append(el("span", { className: "mx-crumb-sep", text: "›" }), el("span", { className: "mx-crumb is-current", text: `Search: ${searchInput.value.trim()}` }));
+  } else if (state.path && (state.access || !state.canEdit)) {
+    const badge = accessBadge({ access: state.access, owner: null });
+    if (badge) breadcrumb.append(badge);
+    if (!state.canEdit) breadcrumb.append(el("span", { className: "badge text-bg-light border ms-2", text: "view only" }));
   }
   breadcrumb.title = loc.root + (state.path ? `/${state.path}` : "");
 }
@@ -267,6 +290,8 @@ function row(entry, index) {
     icon(entry.is_dir ? "folder" : "file", { size: 18, className: entry.is_dir ? "mx-folder-icon" : "fx-file-icon" }),
     el("span", { className: "text-truncate", text: state.searching ? entry.path : entry.name }),
   );
+  const badge = accessBadge(entry);
+  if (badge) name.append(badge);
   if (entry.protected) {
     // Phase 19: opens at /public only with its access code; managed in Settings.
     name.append(el("span", { className: "badge text-bg-warning ms-2", text: "🔒 protected", attrs: { title: "Visitors need its access code. Manage it under Settings → Protected folders." } }));
@@ -318,13 +343,17 @@ function renderSelection() {
   toggle("fx-upload-folder", canWrite && !state.searching);
   toggle("fx-new-folder", canWrite && !state.searching);
   toggle("fx-copy", selected.length > 0);
-  toggle("fx-cut", selected.length > 0 && canWrite);
+  toggle("fx-cut", selected.length > 0 && selected.every(entryWritable));
   toggle("fx-paste", Boolean(readClipboard()) && canWrite && !state.searching);
   toggle("fx-copy-to", selected.length > 0);
-  toggle("fx-move-to", selected.length > 0 && canWrite);
+  toggle("fx-move-to", selected.length > 0 && selected.every(entryWritable));
   toggle("fx-download", Boolean(single && !single.is_dir));
-  toggle("fx-rename", Boolean(single) && canWrite);
-  toggle("fx-delete", selected.length > 0 && canWrite);
+  toggle("fx-rename", Boolean(single) && entryWritable(single));
+  toggle("fx-delete", selected.length > 0 && selected.every(entryWritable));
+  const sharingTarget = sharingFolder();
+  const sharing = document.getElementById("fx-sharing");
+  sharing.classList.toggle("d-none", !canShareHere());
+  sharing.disabled = !sharingTarget;
   document.getElementById("fx-up").disabled = !state.path && !state.searching;
   const files = state.entries.filter((entry) => !entry.is_dir);
   const parts = [plural(state.entries.length, "item")];
@@ -1009,10 +1038,187 @@ async function uploadItems(items) {
   await Promise.all([refresh(), loadLocations()]);
 }
 
+// ---------------------------------------------------------------------------
+// Private and shared folders (Phase 22)
+// ---------------------------------------------------------------------------
+
+function accessBadge(entry) {
+  // Your own folders don't need your name on them.
+  const mine = entry.owner && entry.owner === pageRoot.dataset.username;
+  if (entry.access === "private") {
+    const owner = entry.owner && !mine ? ` · ${entry.owner}` : "";
+    return el("span", { className: "badge text-bg-secondary ms-2 fx-access", attrs: { title: entry.owner ? `Private: only ${entry.owner} can open it` : "Private" } }, icon("lock", { size: 12 }), ` Private${owner}`);
+  }
+  if (entry.access === "shared") {
+    const owner = entry.owner && !mine ? ` · ${entry.owner}` : "";
+    return el("span", { className: "badge text-bg-info ms-2 fx-access", attrs: { title: entry.owner ? `Shared by ${entry.owner} with chosen people` : "Shared with chosen people" } }, icon("users", { size: 12 }), ` Shared${owner}`);
+  }
+  return null;
+}
+
+// Folders can be private on NAS folders and USB drives, not the public share.
+function canShareHere() {
+  const loc = location();
+  return Boolean(loc && loc.kind !== "public" && loc.writable);
+}
+
+// The folder the Sharing button acts on: the one selected folder, or the
+// opened folder when nothing is selected.
+function sharingFolder() {
+  if (!canShareHere() || state.searching) return null;
+  const selected = selectedEntries();
+  if (selected.length === 1 && selected[0].is_dir) {
+    return selected[0].can_manage || isFilesAdmin ? selected[0] : null;
+  }
+  if (!selected.length && state.path && (state.canManage || isFilesAdmin)) {
+    return { path: state.path, name: state.path.split("/").pop(), is_dir: true };
+  }
+  return null;
+}
+
+async function loadShareTargets() {
+  if (!state.shareTargets) state.shareTargets = await apiFetch(`${API}/share-targets`);
+  return state.shareTargets;
+}
+
+// The dialog behind New folder and Sharing…: a name (for a new folder),
+// who sees it, and for "Specific people" a searchable list of people and
+// groups, each with Can view / Can edit. Resolves to the choices or null.
+async function folderAccessDialog({ title, okLabel, name = null, initial = { visibility: "everyone", grants: [] } }) {
+  let targets;
+  try {
+    targets = await loadShareTargets();
+  } catch (error) {
+    showError(`Could not load people and groups: ${error.message}`);
+    return null;
+  }
+  const chosen = new Map(initial.grants.map((g) => [`${g.kind}:${g.id}`, Boolean(g.can_edit)]));
+  const body = [];
+  let nameInput = null;
+  if (name !== null) {
+    nameInput = el("input", { className: "form-control", attrs: { type: "text", id: "fx-folder-name", maxlength: 255, required: true, autocomplete: "off" } });
+    nameInput.value = name;
+    body.push(el("label", { className: "form-label", text: "Folder name", attrs: { for: "fx-folder-name" } }), nameInput);
+  }
+  const options = [
+    ["everyone", "Everyone", "Everyone who can open this folder's location."],
+    ["private", "Only me", isFilesAdmin ? "Only you (and other admins)." : "Only you (and admins)."],
+    ["shared", "Specific people", "You and the people or groups you pick."],
+  ];
+  const fieldset = el("fieldset", { className: name !== null ? "mt-3" : "" }, el("legend", { className: "form-label fs-6 mb-1", text: "Who can see it" }));
+  const radios = {};
+  for (const [value, label, help] of options) {
+    const id = `fx-vis-${value}`;
+    const input = el("input", { className: "form-check-input", attrs: { type: "radio", name: "fx-visibility", id, value } });
+    input.checked = initial.visibility === value;
+    radios[value] = input;
+    fieldset.append(el("div", { className: "form-check" }, input, el("label", { className: "form-check-label", attrs: { for: id } }, el("span", { text: label }), el("span", { className: "d-block small text-body-secondary", text: help }))));
+  }
+  body.push(fieldset);
+
+  const filter = el("input", { className: "form-control form-control-sm", attrs: { type: "search", placeholder: "Find people or groups", "aria-label": "Find people or groups" } });
+  const list = el("div", { className: "list-group fx-share-list mt-2", attrs: { role: "group", "aria-label": "People and groups" } });
+  const panel = el("div", { className: "mt-2 ms-4" }, filter, list);
+  body.push(panel);
+  const okButton = document.getElementById("mx-dialog-ok");
+
+  const entries = [
+    ...targets.groups.map((g) => ({ key: `group:${g.id}`, kind: "group", id: g.id, label: g.name, sub: "Group", warn: false })),
+    ...targets.users.map((u) => ({ key: `user:${u.id}`, kind: "user", id: u.id, label: u.display_name || u.username, sub: u.display_name ? u.username : "", warn: !u.can_use_files })),
+  ];
+
+  function update() {
+    const visibility = Object.keys(radios).find((key) => radios[key].checked) || "everyone";
+    panel.classList.toggle("d-none", visibility !== "shared");
+    okButton.disabled = visibility === "shared" && chosen.size === 0;
+  }
+
+  function renderList() {
+    const needle = filter.value.trim().toLowerCase();
+    list.replaceChildren();
+    const shown = entries.filter((item) => !needle || `${item.label} ${item.sub}`.toLowerCase().includes(needle));
+    if (!shown.length) list.append(el("div", { className: "list-group-item small text-body-secondary", text: entries.length ? "No matches." : "There is nobody else to share with yet." }));
+    for (const item of shown) {
+      const id = `fx-share-${item.kind}-${item.id}`;
+      const check = el("input", { className: "form-check-input me-2", attrs: { type: "checkbox", id } });
+      check.checked = chosen.has(item.key);
+      const level = el("select", { className: "form-select form-select-sm w-auto ms-auto", attrs: { "aria-label": `What ${item.label} can do` } }, el("option", { text: "Can view", attrs: { value: "view" } }), el("option", { text: "Can edit", attrs: { value: "edit" } }));
+      level.value = chosen.get(item.key) ? "edit" : "view";
+      level.disabled = !check.checked;
+      check.addEventListener("change", () => {
+        if (check.checked) chosen.set(item.key, level.value === "edit");
+        else chosen.delete(item.key);
+        level.disabled = !check.checked;
+        update();
+      });
+      level.addEventListener("change", () => {
+        if (chosen.has(item.key)) chosen.set(item.key, level.value === "edit");
+      });
+      const text = el("label", { className: "form-check-label flex-grow-1 text-truncate", attrs: { for: id } }, icon(item.kind === "group" ? "users" : "user", { size: 14, className: "me-1" }), el("span", { text: item.label }));
+      if (item.sub) text.append(el("span", { className: "small text-body-secondary ms-1", text: item.sub }));
+      if (item.warn) text.append(el("span", { className: "badge text-bg-warning ms-2", text: "can't open Files", attrs: { title: "Their role doesn't include the Files page; ask an admin to give them access." } }));
+      list.append(el("div", { className: "list-group-item d-flex align-items-center gap-2" }, check, text, level));
+    }
+  }
+
+  for (const input of Object.values(radios)) input.addEventListener("change", update);
+  filter.addEventListener("input", renderList);
+  renderList();
+  const result = await showDialog({
+    title,
+    okLabel,
+    body,
+    onShown: () => {
+      update();
+      if (nameInput) {
+        nameInput.focus();
+        nameInput.select();
+      }
+    },
+  });
+  update();
+  if (result === null) return null;
+  const visibility = Object.keys(radios).find((key) => radios[key].checked) || "everyone";
+  const grants = visibility === "shared"
+    ? Array.from(chosen, ([key, canEdit]) => {
+        const [kind, id] = key.split(":");
+        return kind === "group" ? { group_id: Number(id), can_edit: canEdit } : { user_id: Number(id), can_edit: canEdit };
+      })
+    : [];
+  return { name: nameInput ? nameInput.value.trim() : null, visibility, grants };
+}
+
 async function newFolder() {
-  const name = await promptDialog({ title: "New folder", label: "Folder name", value: "New folder", okLabel: "Create" });
-  if (!name) return;
-  if (await attempt(() => apiFetch(`${API}/mkdir`, { method: "POST", body: { root: state.root, path: state.path, name } }))) await refresh();
+  const choice = canShareHere()
+    ? await folderAccessDialog({ title: "New folder", okLabel: "Create", name: "New folder" })
+    : await promptDialog({ title: "New folder", label: "Folder name", value: "New folder", okLabel: "Create" }).then((value) => (value ? { name: value, visibility: null, grants: [] } : null));
+  if (!choice || !choice.name) return;
+  const body = { root: state.root, path: state.path, name: choice.name };
+  if (choice.visibility) Object.assign(body, { visibility: choice.visibility, grants: choice.grants });
+  if (await attempt(() => apiFetch(`${API}/mkdir`, { method: "POST", body }))) {
+    if (choice.visibility === "private") showInfo(`“${choice.name}” was created. Only you can see it.`);
+    else if (choice.visibility === "shared") showInfo(`“${choice.name}” was created and shared with ${choice.grants.length} ${choice.grants.length === 1 ? "person or group" : "people or groups"}.`);
+    await refresh();
+  }
+}
+
+async function manageSharing(folder = sharingFolder()) {
+  if (!folder) return;
+  let info;
+  try {
+    info = await apiFetch(`${API}/access?${new URLSearchParams({ root: state.root, path: folder.path })}`);
+  } catch (error) {
+    showError(error.message);
+    return;
+  }
+  const choice = await folderAccessDialog({ title: `Sharing: ${folder.name}`, okLabel: "Save", initial: info });
+  if (!choice) return;
+  const saved = await attempt(() => apiFetch(`${API}/access`, { method: "PUT", body: { root: state.root, path: folder.path, visibility: choice.visibility, grants: choice.grants } }));
+  if (saved) {
+    const text = { everyone: "is visible to everyone again", private: "is now private to its owner", shared: "is now shared with the people you chose" }[saved.visibility];
+    showInfo(`“${folder.name}” ${text}.`);
+    await refresh();
+  }
 }
 
 async function renameEntry(entry) {
@@ -1077,8 +1283,11 @@ function contextMenu(event) {
     entries.push({ label: "Cut", icon: "move", action: () => toClipboard("move") }, { label: "Move to…", icon: "move", action: () => copyOrMoveTo("move") });
     if (single && single.is_dir && clip) entries.push({ label: `Paste into “${single.name}”`, icon: "clipboard", action: () => paste({ root: state.root, path: single.path }) });
     entries.push({ divider: true });
-    if (single) entries.push({ label: "Rename", icon: "edit", action: () => renameEntry(single) });
-    entries.push({ label: "Delete", icon: "trash", danger: true, action: deleteSelected });
+    if (single && entryWritable(single)) entries.push({ label: "Rename", icon: "edit", action: () => renameEntry(single) });
+    if (items.every(entryWritable)) entries.push({ label: "Delete", icon: "trash", danger: true, action: deleteSelected });
+  }
+  if (single && single.is_dir && sharingFolder() === single) {
+    entries.push({ divider: true }, { label: "Sharing…", icon: "users", action: () => manageSharing(single) });
   }
   showMenu(event.clientX, event.clientY, entries);
 }
@@ -1111,6 +1320,7 @@ function wire() {
     copyPublicLink(selected.length === 1 ? selected[0] : null);
   });
   document.getElementById("fx-new-folder").addEventListener("click", newFolder);
+  document.getElementById("fx-sharing").addEventListener("click", () => manageSharing());
   document.getElementById("fx-copy").addEventListener("click", () => toClipboard("copy"));
   document.getElementById("fx-cut").addEventListener("click", () => toClipboard("move"));
   document.getElementById("fx-paste").addEventListener("click", () => paste());

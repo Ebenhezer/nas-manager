@@ -839,3 +839,23 @@ Follow-up: running arrays from another NAS
 
 - On the real NAS the ASUSTOR disk was refused because udev had assembled its arrays (md125–md127) on plug-in. `disk_facts` now treats an md holder whose members are all on this disk, and which is not mounted, swap, in fstab or under LVM/dm, as an array to stop (`arrays`) instead of a blocker. `format_disk` runs `mdadm --stop`, `udevadm settle` and `mdadm --zero-superblock --force` on the members before wiping, retrying up to 3 times in case udev re-assembles an array in between.
 - The preview lists the arrays in a warning; the audit entry records `stopped_arrays`. Arrays spanning another disk, and dm/LVM holders, remain blockers. The missing-exFAT message now gives the apt command.
+
+## Phase 22: completed
+
+Private and shared folders on the Files page.
+
+- **Model:** `folder_rules` (location kind and key — a NAS root's path or a USB drive's id — the folder's path, inode, owner, `restricted`) and `folder_rule_grants` (user or group, `can_edit`); migration 0021, which also grants the new `files:admin` token to the admin role. A row with `restricted = false` only records the folder's owner, so they can make it private later.
+- **Service:** `app/services/folder_access.py`. A `Scope` per request answers read/edit/manage for a path (every restricted rule on the way down must allow it), prunes walks, describes badges, repairs rules after renames done outside the app (inode, NAS roots only) and keeps rules attached on rename, delete, move and copy.
+- **Enforced in:** the Files routes (list, content, search, upload, mkdir, rename, delete), copy/move transfers (request checks plus rule cloning in the worker before data arrives), resumable uploads, `/sync/changes`, and shared photo libraries (indexer, folder listing, folder rename/delete/move; a folder that becomes private queues a rescan).
+- **API:** `mkdir` takes `visibility` and `grants`; `GET/PUT /files/access`; `GET /files/share-targets`; entries carry `access`, `owner`, `can_manage`, `can_edit`. Audited as `file.access_changed`.
+- **UI:** the New folder dialog asks *Everyone / Only me / Specific people* with a searchable people-and-groups list (view/edit per entry, "can't open Files" warnings); **Sharing…** in the toolbar and context menu; lock and people badges; view-only folders disable upload, rename and delete.
+
+Design decisions (user): admins see everything; per-person view or edit; people and groups; NAS folders and USB drives (the public share keeps its own protection).
+
+Known limitations:
+
+- Web app only: Samba, SSH, backups and remote sync jobs are not restricted.
+- The sync change feed can still list paths of private folders after they are deleted.
+- Folders created without the dialog (folder uploads, the copy picker, older folders) have no owner; only an admin can restrict them.
+- Paths are compared case-insensitively, so on a case-sensitive NAS disk a rule on `Diary` also hides a separate `DIARY` (fail closed).
+
