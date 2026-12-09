@@ -774,3 +774,26 @@ Known limitations:
 - The per-address throttles are in-process and reset on restart, like the login throttle; the per-folder lockout is persisted.
 - No resumable uploads into protected folders; one file per request up to `NAS_PUBLIC_PROTECTED_MAX_FILE_BYTES`.
 - Not exercised in a browser here (no Node.js or browser in this environment).
+
+## Phase 20: completed
+
+Remote Sync can sync into a folder on a plugged-in USB drive, not only inside `NAS_FILE_ROOTS`, and the folder is picked with a browser instead of typed.
+
+Delivered:
+
+- **Model** (migration 0019): `sync_jobs.local_kind` (`nas` | `usb`), `local_drive_id`, `local_drive_label`. Existing jobs become `nas`.
+- **Drive identity** (`app/services/removable.py`): a random id in `.nas-manager-drive-id` at the top of the drive, written the first time a job uses it; `find_drive_by_id` only looks at mounted drives.
+- **`app/services/remote_sync.py`**: `_clean_local` validates either kind; `resolve_local` finds the drive at run time (not connected / read-only fail the run); a per-action guard stops the run if the drive is pulled out; `local_status` for the job list. NAS Manager's `.nas-manager-*` marker files are excluded from every sync.
+- **API**: `local_kind` and `drive_root` on create/update; `local_available`, `local_description`, `local_drive_root` in job objects; USB jobs need `removable:write`.
+- **Config export/import** carries the drive id, so an imported USB job works when that drive is plugged in.
+- **UI**: a "Local destination" select (NAS roots and writable USB drives) and a folder browser with "New folder" in the job dialog; the jobs table shows where each job syncs and flags unplugged drives.
+
+Design decisions:
+
+- Internal disks are offered only through `NAS_FILE_ROOTS` (mount them at or under a root), so sync never reaches system folders.
+- One marker per drive, not per job, so several jobs can share a drive and the marker sits outside most synced folders; when the whole drive is synced it is excluded.
+
+Known limitations:
+
+- A scheduled USB job keeps queuing (and failing with "not connected") while its drive is unplugged.
+- Not exercised in a browser here (no Node.js or browser in this environment).

@@ -369,7 +369,11 @@ function renderJobs() {
     const tr = document.createElement("tr");
     tr.append(cell(job.name));
     tr.append(cell(names[job.connection_id] || `#${job.connection_id}`));
-    tr.append(cell(job.local_path || "/", "text-break"));
+    const local = cell(job.local_description || job.local_path || "/", "text-break");
+    if (!job.local_available) {
+      local.append(" ", badge(job.local_kind === "usb" && !job.local_drive_root ? "not connected" : "unavailable", "warning"));
+    }
+    tr.append(local);
     tr.append(cell(job.remote_path || "/", "text-break"));
     const mode = document.createElement("td");
     mode.textContent = DIRECTION_LABEL[job.direction] || job.direction;
@@ -413,17 +417,157 @@ function fillSelect(select, items, selected) {
   if (selected !== undefined && selected !== null) select.value = String(selected);
 }
 
-function openJobModal(job) {
+// --------------------------------------------------------------------------
+// Local destination: a NAS root or a plugged-in USB drive (Phase 20)
+// --------------------------------------------------------------------------
+
+const destinationSelect = document.getElementById("job-destination");
+const localPathInput = document.getElementById("job-local-path");
+const browserPanel = document.getElementById("job-browser");
+const browserList = document.getElementById("job-browser-list");
+const browserCrumbs = document.getElementById("job-browser-crumbs");
+const browserError = document.getElementById("job-browser-error");
+let destinations = [];
+let initialDestination = null;
+const browser = { root: null, path: "" };
+
+async function loadDestinations(job) {
+  const items = state.status.file_roots.map((root) => ({ value: `nas:${root}`, label: `NAS: ${root}`, kind: "nas", root }));
+  if (job && job.local_kind === "usb") {
+    // The job's own drive, matched by its id on the server; kept unless
+    // another destination is picked.
+    const label = `USB: ${job.local_drive_label || "drive"}${job.local_drive_root ? "" : " (not connected)"}`;
+    items.push({ value: "usb-keep", label, kind: "usb", root: job.local_drive_root, keep: true });
+  }
+  try {
+    const locations = await apiFetch("/api/v1/files/locations");
+    for (const place of locations) {
+      if (place.kind !== "removable" || !place.writable) continue;
+      if (job && job.local_kind === "usb" && place.root === job.local_drive_root) continue;
+      const space = place.total_bytes ? ` (${formatBytes(place.free_bytes)} free of ${formatBytes(place.total_bytes)})` : "";
+      items.push({ value: `usb:${place.root}`, label: `USB: ${place.label}${space}`, kind: "usb", root: place.root });
+    }
+  } catch (_ignored) {
+    // No access to files or USB drives: NAS roots only.
+  }
+  return items;
+}
+
+function currentDestination() {
+  return destinations.find((item) => item.value === destinationSelect.value) || null;
+}
+
+function closeBrowser() {
+  browserPanel.classList.add("d-none");
+  browserError.textContent = "";
+}
+
+function crumb(label, path) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "btn btn-link btn-sm p-0 align-baseline";
+  btn.textContent = label;
+  btn.addEventListener("click", () => browseTo(path));
+  return btn;
+}
+
+function folderItem(label, path, icon) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "list-group-item list-group-item-action py-1";
+  btn.setAttribute("role", "listitem");
+  btn.textContent = `${icon} ${label}`;
+  btn.addEventListener("click", () => browseTo(path));
+  return btn;
+}
+
+async function browseTo(path) {
+  browserError.textContent = "";
+  let listing;
+  try {
+    listing = await apiFetch(`/api/v1/files/list?root=${encodeURIComponent(browser.root)}&path=${encodeURIComponent(path)}`);
+  } catch (error) {
+    if (path) return browseTo(""); // the typed folder does not exist (yet): start at the top
+    browserList.replaceChildren();
+    browserError.textContent = error.message;
+    return;
+  }
+  browser.path = path.replace(/^\/+|\/+$/g, "");
+  const parts = browser.path ? browser.path.split("/") : [];
+  browserCrumbs.replaceChildren(crumb(currentDestination()?.label || "Top", ""));
+  parts.forEach((part, index) => {
+    browserCrumbs.append(" / ", crumb(part, parts.slice(0, index + 1).join("/")));
+  });
+  browserList.replaceChildren();
+  if (parts.length) browserList.append(folderItem("..", parts.slice(0, -1).join("/"), "↑"));
+  const folders = listing.entries.filter((entry) => entry.is_dir && !entry.name.startsWith("."));
+  for (const entry of folders) browserList.append(folderItem(entry.name, entry.path, "📁"));
+  if (!folders.length) {
+    const empty = document.createElement("div");
+    empty.className = "list-group-item small text-body-secondary py-1";
+    empty.textContent = "No folders here.";
+    browserList.append(empty);
+  }
+}
+
+async function openBrowser() {
+  const destination = currentDestination();
+  browserPanel.classList.remove("d-none");
+  if (!destination || !destination.root) {
+    browserList.replaceChildren();
+    browserCrumbs.textContent = "";
+    browserError.textContent = "Plug in the drive to browse it.";
+    return;
+  }
+  browser.root = destination.root;
+  await browseTo(localPathInput.value.trim().replace(/^\/+|\/+$/g, ""));
+}
+
+async function makeFolder() {
+  const name = window.prompt("New folder name");
+  if (!name || !name.trim()) return;
+  browserError.textContent = "";
+  try {
+    const entry = await apiFetch("/api/v1/files/mkdir", { method: "POST", body: { root: browser.root, path: browser.path, name: name.trim() } });
+    await browseTo(entry.path);
+  } catch (error) {
+    browserError.textContent = error.message;
+  }
+}
+
+// The job dialog exists only for users who may change jobs.
+destinationSelect?.addEventListener("change", () => {
+  localPathInput.value = "";
+  closeBrowser();
+});
+document.getElementById("job-browse")?.addEventListener("click", () => openBrowser().catch((error) => (browserError.textContent = error.message)));
+document.getElementById("job-browser-close")?.addEventListener("click", closeBrowser);
+document.getElementById("job-browser-mkdir")?.addEventListener("click", () => makeFolder());
+document.getElementById("job-browser-choose")?.addEventListener("click", () => {
+  localPathInput.value = browser.path;
+  closeBrowser();
+});
+
+async function openJobModal(job) {
   if (state.connections.length === 0) {
     showError("Add a connection first.");
     return;
   }
   editingJob = job;
+  destinations = await loadDestinations(job);
+  if (!destinations.length) {
+    showError("There is nowhere to sync to: configure NAS_FILE_ROOTS or plug in a USB drive.");
+    return;
+  }
   document.getElementById("job-modal-title").textContent = job ? `Edit ${job.name}` : "Add sync job";
   document.getElementById("job-name").value = job ? job.name : "";
   fillSelect(document.getElementById("job-connection"), state.connections.map((c) => [c.id, c.name]), job && job.connection_id);
-  fillSelect(document.getElementById("job-local-root"), state.status.file_roots.map((r) => [r, r]), job && job.local_root);
-  document.getElementById("job-local-path").value = job ? job.local_path : "";
+  fillSelect(destinationSelect, destinations.map((item) => [item.value, item.label]));
+  initialDestination = job ? (job.local_kind === "usb" ? "usb-keep" : `nas:${job.local_root}`) : destinations[0].value;
+  destinationSelect.value = initialDestination;
+  if (!destinationSelect.value) destinationSelect.value = destinations[0].value; // a root no longer configured
+  localPathInput.value = job ? job.local_path : "";
+  closeBrowser();
   document.getElementById("job-remote-path").value = job ? job.remote_path : "";
   document.getElementById("job-direction").value = job ? job.direction : "push";
   document.getElementById("job-conflict").value = job ? job.conflict_policy : "keep_both";
@@ -434,13 +578,24 @@ function openJobModal(job) {
   bootstrap.Modal.getOrCreateInstance(document.getElementById("job-modal")).show();
 }
 
+function collectLocation() {
+  const destination = currentDestination();
+  const localPath = localPathInput.value.trim().replace(/^\/+|\/+$/g, "");
+  // Unchanged on edit: send nothing, so a job whose drive is unplugged can
+  // still be edited (its schedule, say).
+  if (editingJob && destination && destination.value === initialDestination && localPath === editingJob.local_path) return {};
+  if (!destination) return {};
+  if (destination.keep) return { local_kind: "usb", local_path: localPath };
+  if (destination.kind === "usb") return { local_kind: "usb", drive_root: destination.root, local_path: localPath };
+  return { local_kind: "nas", local_root: destination.root, local_path: localPath };
+}
+
 function collectJob() {
   const schedule = document.getElementById("job-schedule").value;
   return {
     name: document.getElementById("job-name").value.trim(),
     connection_id: Number(document.getElementById("job-connection").value),
-    local_root: document.getElementById("job-local-root").value,
-    local_path: document.getElementById("job-local-path").value.trim(),
+    ...collectLocation(),
     remote_path: document.getElementById("job-remote-path").value.trim(),
     direction: document.getElementById("job-direction").value,
     conflict_policy: document.getElementById("job-conflict").value,
@@ -652,7 +807,7 @@ function showOAuthOutcome() {
 }
 
 document.getElementById("add-connection")?.addEventListener("click", () => openConnectionModal(null));
-document.getElementById("add-job")?.addEventListener("click", () => openJobModal(null));
+document.getElementById("add-job")?.addEventListener("click", () => openJobModal(null).catch((error) => showError(error.message)));
 document.getElementById("connection-provider")?.addEventListener("change", (event) =>
   renderConnectionFields(event.target.value, null),
 );

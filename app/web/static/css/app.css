@@ -1437,3 +1437,9 @@ body.mx-lightbox-open {
 .public-share-table tr.ps-locked .public-share-name a {
   font-weight: 500;
 }
+
+/* Remote Sync: folder browser in the job dialog (Phase 20). */
+.sync-browser-list {
+  max-height: 14rem;
+  overflow-y: auto;
+}

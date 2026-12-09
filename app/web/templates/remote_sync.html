@@ -182,12 +182,28 @@
             <select class="form-select" id="job-connection"></select>
           </div>
           <div class="col-md-6">
-            <label class="form-label" for="job-local-root">Local root</label>
-            <select class="form-select" id="job-local-root"></select>
+            <label class="form-label" for="job-destination">Local destination</label>
+            <select class="form-select" id="job-destination"></select>
+            <div class="form-text" id="job-destination-help">A NAS folder, or a plugged-in USB drive. A USB job runs only while its drive is plugged in.</div>
           </div>
           <div class="col-md-6">
-            <label class="form-label" for="job-local-path">Local folder (inside the root)</label>
-            <input class="form-control" id="job-local-path" spellcheck="false" placeholder="photos">
+            <label class="form-label" for="job-local-path">Local folder (inside the destination)</label>
+            <div class="input-group">
+              <input class="form-control" id="job-local-path" spellcheck="false" placeholder="/ (the whole destination)">
+              <button type="button" class="btn btn-outline-secondary" id="job-browse">Browse…</button>
+            </div>
+          </div>
+          <div class="col-12 d-none" id="job-browser">
+            <div class="border rounded p-2">
+              <div class="d-flex align-items-center gap-2 mb-2">
+                <nav aria-label="Folder" class="flex-grow-1 text-break small" id="job-browser-crumbs"></nav>
+                <button type="button" class="btn btn-sm btn-outline-secondary" id="job-browser-mkdir">New folder</button>
+                <button type="button" class="btn btn-sm btn-primary" id="job-browser-choose">Use this folder</button>
+                <button type="button" class="btn-close" id="job-browser-close" aria-label="Close the folder browser"></button>
+              </div>
+              <div class="list-group list-group-flush sync-browser-list" id="job-browser-list" role="list"></div>
+              <div class="small text-danger mt-1" id="job-browser-error" role="alert"></div>
+            </div>
           </div>
           <div class="col-md-6">
             <label class="form-label" for="job-remote-path">Remote folder (relative to the connection)</label>

@@ -106,7 +106,7 @@ def test_current_revision_reports_diverged_rows(migrated_settings: Settings) -> 
         with db.engine.begin() as connection:
             connection.execute(text("INSERT INTO alembic_version (version_num) VALUES ('zzz')"))
         current = get_current_revision(db.engine)
-        assert current == "0018,zzz"
+        assert current == "0019,zzz"
         assert current != get_head_revision(migrated_settings)
     finally:
         db.dispose()
@@ -146,7 +146,7 @@ def test_alembic_cli_runs_from_project_root_and_creates_state_dir(
         timeout=60,
         check=False,
     )
-    assert "0018" in current.stdout + current.stderr
+    assert "0019" in current.stdout + current.stderr
 
 
 def test_phase7_downgrade_and_reupgrade(settings: Settings) -> None:
@@ -344,7 +344,7 @@ def test_phase12_downgrade_and_reupgrade(settings: Settings) -> None:
         assert "config_import_runs" not in inspect(db.engine).get_table_names()
         assert grants(db) == set()
         upgrade_to_head(settings)
-        assert get_current_revision(db.engine) == "0018"
+        assert get_current_revision(db.engine) == "0019"
         assert len(grants(db)) == 2
     finally:
         db.dispose()
@@ -375,7 +375,7 @@ def test_phase13_downgrade_and_reupgrade(settings: Settings) -> None:
         assert "syslog_destinations" not in inspector.get_table_names()
         assert "chain_hash" not in {c["name"] for c in inspector.get_columns("audit_events")}
         upgrade_to_head(settings)
-        assert get_current_revision(db.engine) == "0018"
+        assert get_current_revision(db.engine) == "0019"
         with db.engine.connect() as connection:
             count = connection.execute(text("SELECT count(*) FROM audit_events")).scalar_one()
         assert count == 1
@@ -393,7 +393,7 @@ def test_phase14_downgrade_and_reupgrade(settings: Settings) -> None:
         command.downgrade(alembic_config(settings), "0013")
         assert "media_favorites" not in inspect(db.engine).get_table_names()
         upgrade_to_head(settings)
-        assert get_current_revision(db.engine) == "0018"
+        assert get_current_revision(db.engine) == "0019"
     finally:
         db.dispose()
 
@@ -427,7 +427,7 @@ def test_phase16_downgrade_and_reupgrade(settings: Settings) -> None:
         assert "file_transfers" not in inspect(db.engine).get_table_names()
         assert grants(db) == set()
         upgrade_to_head(settings)
-        assert get_current_revision(db.engine) == "0018"
+        assert get_current_revision(db.engine) == "0019"
     finally:
         db.dispose()
 
@@ -459,7 +459,7 @@ def test_phase17_downgrade_and_reupgrade(settings: Settings) -> None:
         command.downgrade(alembic_config(settings), "0015")
         assert grants(db) == set()
         upgrade_to_head(settings)
-        assert get_current_revision(db.engine) == "0018"
+        assert get_current_revision(db.engine) == "0019"
         assert len(grants(db)) == 4
     finally:
         db.dispose()
@@ -486,7 +486,7 @@ def test_phase18_downgrade_and_reupgrade(settings: Settings) -> None:
         columns = {c["name"] for c in inspect(db.engine).get_columns("public_upload_files")}
         assert "location" not in columns
         upgrade_to_head(settings)
-        assert get_current_revision(db.engine) == "0018"
+        assert get_current_revision(db.engine) == "0019"
         with db.engine.connect() as connection:
             row = connection.execute(
                 text("SELECT location, stored_path FROM public_upload_files")
@@ -526,7 +526,56 @@ def test_phase19_downgrade_and_reupgrade(settings: Settings) -> None:
         assert "protected_folder_grants" not in tables
         assert protect_grants() == set()
         upgrade_to_head(settings)
-        assert get_current_revision(db.engine) == "0018"
+        assert get_current_revision(db.engine) == "0019"
         assert protect_grants() == {"admin"}
+    finally:
+        db.dispose()
+
+
+def test_phase20_downgrade_and_reupgrade(settings: Settings) -> None:
+    """0019 adds the USB destination columns to sync_jobs; a downgrade drops
+    USB jobs (they cannot be expressed without them) and keeps NAS jobs."""
+    from sqlalchemy import inspect, text
+
+    settings.ensure_directories()
+    upgrade_to_head(settings)
+    db = Database(settings.resolved_database_url)
+
+    def columns() -> set[str]:
+        return {column["name"] for column in inspect(db.engine).get_columns("sync_jobs")}
+
+    try:
+        assert {"local_kind", "local_drive_id", "local_drive_label"} <= columns()
+        with db.engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO remote_connections (id, name, provider, config) "
+                    "VALUES (1, 'r', 'sftp', '{}')"
+                )
+            )
+            for job_id, kind in ((1, "nas"), (2, "usb")):
+                connection.execute(
+                    text(
+                        "INSERT INTO sync_jobs (id, name, connection_id, local_kind, local_root, "
+                        "direction) VALUES (:id, :name, 1, :kind, '/srv', 'pull')"
+                    ),
+                    {"id": job_id, "name": f"job{job_id}", "kind": kind},
+                )
+            connection.execute(
+                text(
+                    "INSERT INTO sync_runs (job_id, status, trigger) "
+                    "VALUES (2, 'succeeded', 'manual')"
+                )
+            )
+        command.downgrade(alembic_config(settings), "0018")
+        assert "local_kind" not in columns()
+        with db.engine.connect() as connection:
+            assert connection.execute(text("SELECT id FROM sync_jobs")).scalars().all() == [1]
+            assert connection.execute(text("SELECT count(*) FROM sync_runs")).scalar() == 0
+        upgrade_to_head(settings)
+        assert get_current_revision(db.engine) == "0019"
+        with db.engine.connect() as connection:
+            kinds = connection.execute(text("SELECT local_kind FROM sync_jobs")).scalars().all()
+        assert kinds == ["nas"]
     finally:
         db.dispose()
