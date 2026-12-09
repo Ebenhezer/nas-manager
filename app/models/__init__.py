@@ -33,6 +33,7 @@ from app.models.monitoring import (
     MetricSample,
     MonitorCheck,
 )
+from app.models.protected_folder import ProtectedFolder, ProtectedFolderGrant
 from app.models.public_upload import PublicUploadFile, PublicUploadQuota
 from app.models.remote import (
     RemoteConnection,
@@ -75,6 +76,8 @@ __all__ = [
     "MediaTranscode",
     "MetricSample",
     "MonitorCheck",
+    "ProtectedFolder",
+    "ProtectedFolderGrant",
     "PublicUploadFile",
     "PublicUploadQuota",
     "RemoteConnection",

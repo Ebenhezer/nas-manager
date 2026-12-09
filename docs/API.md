@@ -231,6 +231,38 @@ A read-only folder anyone with the link can browse and download — the opposite
 
 All downloads carry `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`. Paths with `..`, absolute paths and null bytes are 400; hidden components (any name starting with `.`, including in-progress uploads), symlinks anywhere in the path, and missing entries are 404 and never listed. A ZIP above `NAS_PUBLIC_SHARE_ZIP_MAX_FILES` (default 5000) or `NAS_PUBLIC_SHARE_ZIP_MAX_BYTES` (default 2 GiB) is refused with `413 payload_too_large` before anything is sent. Listing and ZIP requests are rate limited per client address (`NAS_PUBLIC_SHARE_RATE_MAX_REQUESTS` per `NAS_PUBLIC_SHARE_RATE_WINDOW_SECONDS`, default 120 per minute; `429` with `Retry-After`); single-file downloads are not counted. Audited (category `public_share`): `public_share.toggle_changed`, `public_share.zip_downloaded` and `public_share.rate_limited` — the last two once per address and window.
 
+## Protected folders (Phase 19)
+
+Top-level folders of the public share that open only with an access code. Anyone with the code has **full control** inside: browse, download, ZIP, upload, new folder, rename, delete. Off by default: needs the public share on **and** `NAS_PUBLIC_PROTECTED_ENABLED` (or the Settings switch); visitors may create their own only with `NAS_PUBLIC_PROTECTED_VISITOR_CREATE` (or its switch). While off every visitor route is 404, and protected folders stay refused by the ordinary share routes (they are never exposed by switching the feature off).
+
+**In the ordinary share.** At the root, `GET /public/share` lists a protected folder as `{"name", "path", "is_dir": true, "size": 0, "modified": null, "protected": true, "protected_id": "<id>"}` (left out while the feature is off). `GET /public/share`, `/file` and `/zip` on any path inside one answer **403** `locked`, whatever the spelling of its name (matched ignoring case and by identity on disk, for FAT/exFAT drives); a ZIP of the root leaves protected folders out.
+
+**Visitor endpoints** (`/public/protected`, no account; writes need `X-CSRF-Token` like the rest of the site):
+
+- `GET /public/protected/policy` → `{"visitor_create", "code_min_length", "max_file_bytes", "quota_bytes", "idle_days"}`.
+- `POST /public/protected` `{"name", "code"}` → **201** `{"id", "name", "quota_bytes", "used_bytes", "expires_at"}` and the creator is let in. 403 when visitor creation is off; 409 if the name exists (ignoring case) or the visitor-folder cap is reached; 429 beyond `NAS_PUBLIC_PROTECTED_CREATE_PER_IP` per `…_CREATE_WINDOW_SECONDS`.
+- `POST /public/protected/{id}/unlock` `{"code"}` → the folder summary and an HttpOnly `nas_public_grant` cookie (path `/api/v1/public/protected`, `NAS_PUBLIC_PROTECTED_GRANT_SECONDS`, default 12 h). Wrong code **401**; **429** + `Retry-After` beyond `NAS_PUBLIC_PROTECTED_UNLOCK_MAX_ATTEMPTS` per address and window, and for everyone for `…_LOCKOUT_SECONDS` after `…_LOCKOUT_FAILURES` wrong codes on one folder.
+- `POST /public/protected/{id}/lock` → 204, forgets this browser's grant.
+- Without a grant every route below answers **403** `locked`:
+  - `GET /public/protected/{id}?path=<rel>` → `{"folder": {…summary}, "path", "entries": [...]}`.
+  - `GET /public/protected/{id}/file?path=<rel>` and `/zip?path=<rel>`: same headers and caps as the share.
+  - `POST /public/protected/{id}/upload?name=<file>&path=<rel>`: the **raw request body** is the file (no multipart), so grant, quota and free space are checked before it is read. Never overwrites (`name (1).ext`). **413** `payload_too_large` above `NAS_PUBLIC_PROTECTED_MAX_FILE_BYTES`, **413** `quota_exceeded` above the folder quota or `NAS_PUBLIC_PROTECTED_TOTAL_BYTES`, **507** when the drive would drop below `NAS_PUBLIC_UPLOAD_MIN_FREE_BYTES`.
+  - `POST /public/protected/{id}/mkdir` `{"path", "name"}`, `POST /public/protected/{id}/rename` `{"path", "new_name"}`, `DELETE /public/protected/{id}/entry?path=<rel>`. The protected folder itself cannot be renamed or deleted this way (400).
+  - `POST /public/protected/{id}/code` `{"current_code", "new_code"}`: every other browser's grant is revoked.
+  - `POST /public/protected/{id}/delete` `{"code"}`: deletes the folder and everything in it.
+
+Paths follow the share's rules (400 on `..`, absolute, null bytes; 404 on hidden names and symlinks). Listing, ZIP and upload requests count towards the share's per-address rate limit.
+
+**Staff endpoints** (`public_share:protect`, admin by default):
+
+- `GET /protected-folders` → switches, totals and every folder with creator, address (visitor folders), usage, last opened, expiry, lockout and whether it is present on the drive.
+- `POST /protected-folders` `{"name", "code", "existing": false}` → create a folder, or with `existing: true` protect a folder already at the top of the share.
+- `POST /protected-folders/{id}/code` `{"code"}`, `PATCH /protected-folders/{id}` `{"quota_bytes"}`.
+- `DELETE /protected-folders/{id}` removes the protection and **keeps** the files (they become ordinary public files); `?delete_files=true` deletes the folder.
+- `POST /protected-folders/sweep` → `{"removed_idle"}`: removes visitor folders not opened for `NAS_PUBLIC_PROTECTED_IDLE_DAYS` (default 30; 0 = never), recounts usage, purges expired grants. It also runs at most hourly when a folder is created. Records of folders missing from the drive are kept, so they stay protected if the drive comes back.
+
+The File manager lists protected folders with `"protected": true` in `GET /files/list` and refuses to rename or move them (400); deleting one there also drops its record. Switches: `public_protected_enabled` and `public_protected_visitor_create` in `GET/PUT /settings`. Audited (category `public_protected`): created, create_rejected, unlocked, unlock_failed (once per address, folder and window), locked_out, code_changed, quota_changed, removed, deleted, uploaded, folder_created, entry_renamed, entry_deleted, swept, toggle_changed.
+
 ## Public upload folder
 
 The drop folder is **upload-only**: there is no public listing, download or search. Uploads are counted per uploader — `user:<username>` when the request carries a valid session, otherwise `ip:<client address>` — against that uploader's quota, enforced atomically (a rejected upload consumes nothing and is audited as `public_upload.rejected`).

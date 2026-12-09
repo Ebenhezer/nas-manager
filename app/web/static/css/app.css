@@ -1407,3 +1407,33 @@ body.mx-lightbox-open {
 .public-share-card .min-w-0 {
   min-width: 0;
 }
+
+/* ---------- Public share: protected folders (Phase 19) ---------- */
+.ps-unlock {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 2.5rem 1rem;
+  text-align: center;
+}
+
+.ps-unlock-icon {
+  font-size: 2.25rem;
+  line-height: 1;
+  margin-bottom: 0.75rem;
+}
+
+.ps-unlock-group {
+  max-width: 22rem;
+}
+
+.public-share-table .ps-row-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.25rem;
+}
+
+.public-share-table tr.ps-locked .public-share-name a {
+  font-weight: 500;
+}

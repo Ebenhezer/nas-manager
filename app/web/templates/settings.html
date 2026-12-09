@@ -100,6 +100,78 @@
     </div>
   </div>
 </div>
+<div class="card mt-3">
+  <div class="card-header">Protected folders</div>
+  <div class="card-body">
+    <div class="form-check form-switch">
+      <input class="form-check-input" type="checkbox" id="public-protected-enabled"
+             {% if not can('settings:write') %}disabled{% endif %}>
+      <label class="form-check-label" for="public-protected-enabled">
+        Offer protected folders on the public share
+      </label>
+      <div class="form-text">
+        A protected folder sits at the top of the public share and opens only with its access
+        code. Anyone with the code gets <strong>full control</strong> inside it: browse,
+        download, upload, rename and delete. Visitors see protected folders with a lock at
+        <a href="/public">/public</a>. Turning this off hides them; it never makes their files
+        public. Needs the public share to be on.
+      </div>
+    </div>
+    <div class="form-check form-switch mt-2">
+      <input class="form-check-input" type="checkbox" id="public-protected-visitor-create"
+             {% if not can('settings:write') %}disabled{% endif %}>
+      <label class="form-check-label" for="public-protected-visitor-create">
+        Let visitors create their own protected folders
+      </label>
+      <div class="form-text">
+        Anyone who can reach <code>/public</code> may then create a folder and choose its code.
+        Each address may create only a few, each folder has a quota, and folders nobody opens
+        for a while are removed (see <code>NAS_PUBLIC_PROTECTED_*</code>). Leave this off unless
+        you trust the network the share is reachable from.
+      </div>
+    </div>
+    {% if can('public_share:protect') %}
+    <hr>
+    <form class="row g-2 align-items-end" id="pf-create" autocomplete="off">
+      <div class="col-12 col-md-4">
+        <label class="form-label small mb-1" for="pf-name">Folder name</label>
+        <input class="form-control form-control-sm" id="pf-name" maxlength="255" required>
+      </div>
+      <div class="col-12 col-md-3">
+        <label class="form-label small mb-1" for="pf-code">Access code</label>
+        <input class="form-control form-control-sm" id="pf-code" type="password" autocomplete="new-password" required>
+      </div>
+      <div class="col-12 col-md-3">
+        <div class="form-check mb-1">
+          <input class="form-check-input" type="checkbox" id="pf-existing">
+          <label class="form-check-label small" for="pf-existing">Protect an existing folder</label>
+        </div>
+      </div>
+      <div class="col-12 col-md-2 d-grid">
+        <button type="submit" class="btn btn-sm btn-primary" id="pf-create-submit">Protect</button>
+      </div>
+    </form>
+    <div class="d-flex align-items-center justify-content-between mt-3 mb-2">
+      <div class="small text-body-secondary" id="pf-summary" role="status">Loading&hellip;</div>
+      <button type="button" class="btn btn-sm btn-outline-secondary" id="pf-sweep" title="Remove visitor folders nobody has opened for too long and recount usage">Clean up now</button>
+    </div>
+    <div class="table-responsive">
+      <table class="table table-sm align-middle mb-0">
+        <thead>
+          <tr>
+            <th scope="col">Folder</th>
+            <th scope="col">Made by</th>
+            <th scope="col" class="text-end">Used / quota</th>
+            <th scope="col">Last opened</th>
+            <th scope="col" class="text-end"><span class="visually-hidden">Actions</span></th>
+          </tr>
+        </thead>
+        <tbody id="pf-body"></tbody>
+      </table>
+    </div>
+    {% endif %}
+  </div>
+</div>
 {% endblock %}
 {% block scripts %}
 <script type="module" src="{{ url_for('static', path='js/settings.js') }}"></script>

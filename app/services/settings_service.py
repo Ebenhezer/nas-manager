@@ -28,6 +28,12 @@ PUBLIC_UPLOAD_ENABLED_KEY = "public_upload_enabled"
 # precedence: the Settings value wins once set, else NAS_PUBLIC_SHARE_ENABLED.
 PUBLIC_SHARE_ENABLED_KEY = "public_share_enabled"
 
+# Protected folders in the public share (Phase 19): the feature switch and
+# whether visitors (no account) may create their own folders. Same
+# precedence: the Settings value wins once set, else the config default.
+PUBLIC_PROTECTED_ENABLED_KEY = "public_protected_enabled"
+PUBLIC_PROTECTED_VISITOR_CREATE_KEY = "public_protected_visitor_create"
+
 
 def get_setting(session: Session, key: str) -> str | None:
     row = session.get(AppSetting, key)
@@ -156,6 +162,55 @@ def set_public_share_enabled(
         target_type="setting",
         target_id=PUBLIC_SHARE_ENABLED_KEY,
         details={"public_share_enabled": enabled},
+        ip_address=ip_address,
+        user_agent=user_agent,
+        request_id=request_id,
+        commit=False,
+    )
+    session.commit()
+
+
+def _runtime_bool(session: Session, key: str, default: bool) -> bool:
+    value = get_setting(session, key)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def public_protected_enabled(session: Session, settings: Settings) -> bool:
+    """Whether protected folders are offered at all (Phase 19)."""
+    return _runtime_bool(session, PUBLIC_PROTECTED_ENABLED_KEY, settings.public_protected_enabled)
+
+
+def public_protected_visitor_create(session: Session, settings: Settings) -> bool:
+    """Whether visitors without an account may create protected folders."""
+    return _runtime_bool(
+        session, PUBLIC_PROTECTED_VISITOR_CREATE_KEY, settings.public_protected_visitor_create
+    )
+
+
+def set_public_protected_switch(
+    session: Session,
+    *,
+    key: str,
+    enabled: bool,
+    actor: User,
+    ip_address: str | None = None,
+    user_agent: str | None = None,
+    request_id: str | None = None,
+) -> None:
+    """Flip one of the two protected-folder switches and audit it."""
+    if key not in {PUBLIC_PROTECTED_ENABLED_KEY, PUBLIC_PROTECTED_VISITOR_CREATE_KEY}:
+        raise ValueError(f"not a protected-folder switch: {key}")
+    set_bool_setting(session, key, enabled)
+    audit.record_audit_event(
+        session,
+        event=audit.PUBLIC_PROTECTED_TOGGLE_CHANGED,
+        category=audit.CATEGORY_PUBLIC_PROTECTED,
+        actor=actor,
+        target_type="setting",
+        target_id=key,
+        details={key: enabled},
         ip_address=ip_address,
         user_agent=user_agent,
         request_id=request_id,

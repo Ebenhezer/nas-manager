@@ -44,6 +44,7 @@ PERMISSIONS: list[str] = [
     "removable:write",
     "public_share:read",
     "public_share:write",
+    "public_share:protect",
 ]
 
 ALL_PERMISSIONS: frozenset[str] = frozenset(PERMISSIONS)

@@ -12,7 +12,7 @@
       </span>
       <div class="min-w-0">
         <h1 class="h4 mb-0 fw-semibold">Public files</h1>
-        <p class="text-body-secondary small mb-0">Browse and download. No account needed.</p>
+        <p class="text-body-secondary small mb-0">Browse and download. No account needed. 🔒 folders open with their access code.</p>
       </div>
     </div>
 
@@ -21,9 +21,34 @@
         <nav aria-label="Current folder" class="flex-grow-1 min-w-0">
           <ol class="breadcrumb mb-0 text-truncate" id="ps-breadcrumb"></ol>
         </nav>
+        <button type="button" class="btn btn-sm btn-primary d-none" id="ps-new">New protected folder</button>
+        <div class="d-none d-flex flex-wrap gap-1" id="ps-tools" role="group" aria-label="Protected folder">
+          <button type="button" class="btn btn-sm btn-primary" id="ps-upload">Upload</button>
+          <input type="file" id="ps-upload-input" class="d-none" multiple>
+          <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-mkdir">New folder</button>
+          <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-lock" title="Forget the code on this device">Lock</button>
+          <div class="dropdown">
+            <button type="button" class="btn btn-sm btn-outline-secondary dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false">More</button>
+            <ul class="dropdown-menu dropdown-menu-end">
+              <li><button type="button" class="dropdown-item" id="ps-change-code">Change access code…</button></li>
+              <li><button type="button" class="dropdown-item text-danger" id="ps-delete-folder">Delete this protected folder…</button></li>
+            </ul>
+          </div>
+        </div>
         <a class="btn btn-sm btn-outline-primary d-none" id="ps-zip" href="#" download>Download folder (ZIP)</a>
       </div>
+      <p class="small text-body-secondary px-3 pt-2 mb-0 d-none" id="ps-usage"></p>
       <div id="ps-message" class="alert d-none m-3" role="status"></div>
+      <form class="ps-unlock d-none" id="ps-unlock" autocomplete="off">
+        <div class="ps-unlock-icon" aria-hidden="true">🔒</div>
+        <h2 class="h5 mb-1" id="ps-unlock-title">This folder is protected</h2>
+        <p class="text-body-secondary small mb-3">Enter its access code to open it.</p>
+        <div class="input-group ps-unlock-group">
+          <input type="password" class="form-control" id="ps-unlock-code" aria-label="Access code" placeholder="Access code" required autocomplete="current-password">
+          <button type="submit" class="btn btn-primary" id="ps-unlock-submit">Unlock</button>
+        </div>
+        <div class="invalid-feedback d-block text-center mt-2" id="ps-unlock-error" role="alert"></div>
+      </form>
       <div class="table-responsive">
         <table class="table table-hover align-middle mb-0 public-share-table">
           <thead>
@@ -38,6 +63,22 @@
         </table>
       </div>
       <p class="text-body-secondary small text-center my-4 d-none" id="ps-empty">This folder is empty.</p>
+    </div>
+
+    <div class="modal fade" id="ps-dialog" tabindex="-1" aria-labelledby="ps-dialog-title" aria-hidden="true">
+      <div class="modal-dialog modal-dialog-centered">
+        <form class="modal-content" id="ps-dialog-form" autocomplete="off">
+          <div class="modal-header">
+            <h2 class="modal-title h5" id="ps-dialog-title"></h2>
+            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+          </div>
+          <div class="modal-body" id="ps-dialog-body"></div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="ps-dialog-ok">OK</button>
+          </div>
+        </form>
+      </div>
     </div>
 
     <p class="text-body-secondary small text-center mt-3 mb-0">

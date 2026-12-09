@@ -749,3 +749,28 @@ Known limitations:
 - Files already uploaded are not moved when the location changes; they stay manageable where they are.
 - If someone deletes the marker file on a PC, the drive is no longer recognised until an admin picks it again.
 - Not exercised against a real USB drive or in a browser here (no Node.js, browser or hot-plug in this environment); drives are simulated in the tests.
+
+## Phase 19: completed
+
+Protected folders in the public share: top-level folders that open only with an access code, so people without an account can store and fetch files.
+
+Delivered:
+
+- **Model** (migration 0018): `protected_folders` (Argon2id code hash, quota ledger, creator, lockout) and `protected_folder_grants` (SHA-256 of the browser's grant token, per folder, with expiry); permission `public_share:protect` (admin).
+- **`app/services/protected_folders.py`**: create (visitor or staff), protect an existing folder, unlock with per-address throttle and per-folder lockout, grants, full control inside (list, file, ZIP, upload, mkdir, rename, delete), change code (revokes grants), quota, unprotect, delete, hourly sweep of idle visitor folders.
+- **Public share**: protected folders listed with a lock at the root, refused everywhere else (403 `locked`, matched ignoring case and by inode), left out of root ZIPs, never exposed by switching the feature off.
+- **API**: `/public/protected/*` for visitors, `/protected-folders/*` for staff, two switches in `/settings`. The grant cookie triggers the CSRF check.
+- **UI**: `/public` unlock form, toolbar (Upload, New folder, Lock, Change code, Delete folder), per-row Rename/Delete, "New protected folder" when visitors may create; Settings card with switches, create/protect form and the folder table; lock badge in the File manager.
+- **File manager**: refuses to rename or move a protected folder; deleting one drops its record.
+
+Design decisions:
+
+- Only top-level folders can be protected, so one lookup on the first path component decides every request.
+- Records match by name against whatever folder the share uses now and are kept when the folder is missing: moving the share or unplugging the drive fails closed.
+- Uploads take the raw body, so grant, quota and space are checked before any byte is read, without a guard middleware.
+
+Known limitations:
+
+- The per-address throttles are in-process and reset on restart, like the login throttle; the per-folder lockout is persisted.
+- No resumable uploads into protected folders; one file per request up to `NAS_PUBLIC_PROTECTED_MAX_FILE_BYTES`.
+- Not exercised in a browser here (no Node.js or browser in this environment).

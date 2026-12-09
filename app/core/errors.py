@@ -57,6 +57,13 @@ class ForbiddenError(AppError):
     code = "forbidden"
 
 
+class FolderLockedError(AppError):
+    """A protected public folder that this visitor has not unlocked (403)."""
+
+    status_code = 403
+    code = "locked"
+
+
 class TooManyRequestsError(AppError):
     """Rate limiting: logins, bearer failures, the public drop folder (429)."""
 

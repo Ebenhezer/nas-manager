@@ -23,25 +23,37 @@ What a visitor can reach is deliberately narrower than the File manager:
 
 When sharing is off every lookup is a 404, so a disabled share does not
 reveal that it exists.
+
+Protected folders (Phase 19, ``app.services.protected_folders``) are
+top-level folders that open only with an access code. Every path in this
+module refuses them (403 ``locked``) and a ZIP of the root leaves them out;
+they are reached only through ``/api/v1/public/protected``. A folder counts
+as protected when its name matches ignoring case (FAT and exFAT USB drives
+do not distinguish case) *or* it is the same directory on disk (device and
+inode), so no spelling of the name gets around the lock.
 """
 
 from __future__ import annotations
 
 import os
 import stat
+import unicodedata
 import zipfile
 from collections.abc import Iterator
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.core.errors import BadRequestError, NotFoundError, PayloadTooLargeError
+from app.core.errors import BadRequestError, FolderLockedError, NotFoundError, PayloadTooLargeError
+from app.models import ProtectedFolder
 from app.schemas.public_share import PublicShareEntry
 from app.services import public_locations
 from app.services.files import resolve_in_root
-from app.services.settings_service import public_share_enabled
+from app.services.settings_service import public_protected_enabled, public_share_enabled
 
 _CHUNK_SIZE = 1024 * 1024
 # Entries above this size are written with ZIP64 headers up front: a
@@ -71,13 +83,59 @@ def _hidden(name: str) -> bool:
     return name.startswith(".")
 
 
-def resolve_public(root: Path, rel_path: str) -> Path:
+def name_key(name: str) -> str:
+    """How protected folder names are compared: Unicode-normalised and
+    case-folded, because USB drives formatted FAT or exFAT treat "Secret"
+    and "secret" as the same folder."""
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+@dataclass(frozen=True)
+class Protected:
+    """The protected top-level folders of one share root, by name key and
+    by on-disk identity. ``ids`` maps both to the folder's public id."""
+
+    by_name: dict[str, str] = field(default_factory=dict)
+    by_inode: dict[tuple[int, int], str] = field(default_factory=dict)
+
+    def match(self, path: Path, st: os.stat_result | None = None) -> str | None:
+        """The protected folder id ``path`` (a direct child of the root) is, if any."""
+        found = self.by_name.get(name_key(path.name))
+        if found is not None:
+            return found
+        if st is None:
+            try:
+                st = path.lstat()
+            except OSError:
+                return None
+        return self.by_inode.get((st.st_dev, st.st_ino))
+
+
+def protected_in(session: Session, root: Path) -> Protected:
+    """Every protected folder of the share at ``root``. Rows apply whether
+    or not the feature is switched on, so turning it off never exposes a
+    protected folder's files."""
+    by_name: dict[str, str] = {}
+    by_inode: dict[tuple[int, int], str] = {}
+    for folder_id, name in session.execute(select(ProtectedFolder.id, ProtectedFolder.name)):
+        by_name[name_key(name)] = folder_id
+        try:
+            st = (root / name).lstat()
+        except OSError:
+            continue
+        by_inode[(st.st_dev, st.st_ino)] = folder_id
+    return Protected(by_name, by_inode)
+
+
+def resolve_public(root: Path, rel_path: str, *, protected: Protected | None = None) -> Path:
     """Resolve a visitor-supplied path, refusing escapes (400) and hidden
     components or symlinks anywhere along the way (404, so nothing about
-    them is confirmed)."""
+    them is confirmed). With ``protected``, a path into a protected folder
+    is refused as well (403 ``locked``)."""
     if "\x00" in rel_path:
         raise BadRequestError("Path contains a null byte")
     current = root
+    first = True
     for part in rel_path.strip("/").split("/"):
         if not part or part == ".":
             continue
@@ -86,12 +144,17 @@ def resolve_public(root: Path, rel_path: str) -> Path:
         if _hidden(part):
             raise NotFoundError(_NOT_FOUND)
         current = current / part
+        if first and protected is not None and protected.by_name.get(name_key(part)):
+            raise FolderLockedError("This folder is protected")
         try:
             st = current.lstat()
         except OSError:
             raise NotFoundError(_NOT_FOUND) from None
         if stat.S_ISLNK(st.st_mode):
             raise NotFoundError(_NOT_FOUND)
+        if first and protected is not None and protected.match(current, st):
+            raise FolderLockedError("This folder is protected")
+        first = False
     # Defence in depth: the File manager's jail must agree.
     resolve_in_root(root, current.relative_to(root).as_posix())
     return current
@@ -111,11 +174,18 @@ def _entry(path: Path, root: Path, st: os.stat_result) -> PublicShareEntry:
 def list_public(
     session: Session, settings: Settings, rel_path: str
 ) -> tuple[str, list[PublicShareEntry]]:
-    """``(relative path, entries)`` of a public folder, folders first."""
+    """``(relative path, entries)`` of a public folder, folders first.
+
+    At the root, protected folders are listed with a lock and nothing else
+    (no size or date) while the feature is on, and left out while it is off.
+    """
     root = ensure_enabled(session, settings)
-    target = resolve_public(root, rel_path)
+    protected = protected_in(session, root)
+    target = resolve_public(root, rel_path, protected=protected)
     if not target.is_dir():
         raise NotFoundError(_NOT_FOUND)
+    at_root = target == root
+    show_locked = at_root and public_protected_enabled(session, settings)
     entries: list[PublicShareEntry] = []
     for child in target.iterdir():
         if _hidden(child.name):
@@ -124,6 +194,22 @@ def list_public(
             st = child.lstat()  # never follow symlinks while listing
         except OSError:
             continue
+        if at_root and stat.S_ISDIR(st.st_mode):
+            folder_id = protected.match(child, st)
+            if folder_id is not None:
+                if show_locked:
+                    entries.append(
+                        PublicShareEntry(
+                            name=child.name,
+                            path=child.name,
+                            is_dir=True,
+                            size=0,
+                            modified=None,
+                            protected=True,
+                            protected_id=folder_id,
+                        )
+                    )
+                continue
         if stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode):
             entries.append(_entry(child, root, st))
     entries.sort(key=lambda entry: (not entry.is_dir, entry.name.lower()))
@@ -134,15 +220,18 @@ def list_public(
 def public_file(session: Session, settings: Settings, rel_path: str) -> Path:
     """The regular file a visitor asked for."""
     root = ensure_enabled(session, settings)
-    target = resolve_public(root, rel_path)
+    target = resolve_public(root, rel_path, protected=protected_in(session, root))
     if not stat.S_ISREG(target.lstat().st_mode):
         raise NotFoundError(_NOT_FOUND)
     return target
 
 
-def _walk(folder: Path) -> Iterator[tuple[Path, os.stat_result]]:
+def _walk(
+    folder: Path, *, protected: Protected | None = None
+) -> Iterator[tuple[Path, os.stat_result]]:
     """Every visible directory and regular file under ``folder`` (not itself),
-    parents before children, never following symlinks."""
+    parents before children, never following symlinks. With ``protected``
+    (``folder`` is the share root), protected folders are left out."""
     for dirpath, dirnames, filenames in os.walk(folder, followlinks=False):
         base = Path(dirpath)
         # Prune hidden and symlinked directories in place so walk skips them.
@@ -154,6 +243,8 @@ def _walk(folder: Path) -> Iterator[tuple[Path, os.stat_result]]:
             try:
                 st = path.lstat()
             except OSError:
+                continue
+            if protected is not None and base == folder and protected.match(path, st):
                 continue
             if stat.S_ISDIR(st.st_mode):
                 kept.append(name)
@@ -236,15 +327,24 @@ class _ChunkBuffer:
 
 
 def prepare_zip(session: Session, settings: Settings, rel_path: str) -> PublicZip:
-    """Check a folder against the ZIP caps before anything is sent (413)."""
+    """Check a folder against the ZIP caps before anything is sent (413).
+    A ZIP of the root leaves protected folders out."""
     root = ensure_enabled(session, settings)
-    folder = resolve_public(root, rel_path)
+    protected = protected_in(session, root)
+    folder = resolve_public(root, rel_path, protected=protected)
     if not folder.is_dir():
         raise NotFoundError(_NOT_FOUND)
+    return zip_folder(settings, folder, protected=protected if folder == root else None)
+
+
+def zip_folder(
+    settings: Settings, folder: Path, *, protected: Protected | None = None
+) -> PublicZip:
+    """Walk ``folder`` against the ZIP caps (413) and return it ready to stream."""
     members: list[tuple[Path, os.stat_result]] = []
     files = 0
     total = 0
-    for path, st in _walk(folder):
+    for path, st in _walk(folder, protected=protected):
         members.append((path, st))
         if stat.S_ISREG(st.st_mode):
             files += 1

@@ -137,7 +137,15 @@ def test_listing_hides_hidden_temp_and_links_and_never_leaks_paths(
     assert body["path"] == ""
     assert [entry["name"] for entry in body["entries"]] == ["docs", "top.bin"]
     assert str(root) not in response.text
-    assert set(body["entries"][0]) == {"name", "path", "is_dir", "size", "modified"}
+    assert set(body["entries"][0]) == {
+        "name",
+        "path",
+        "is_dir",
+        "size",
+        "modified",
+        "protected",
+        "protected_id",
+    }
 
     nested = client.get(f"{API}?path=docs").json()
     assert [entry["name"] for entry in nested["entries"]] == ["empty", "nested", "a.txt"]

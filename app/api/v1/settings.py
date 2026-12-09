@@ -32,6 +32,10 @@ def _current(db: Session, settings: Settings) -> RuntimeSettings:
         operator_view_files_samba=settings_service.operator_files_samba_view_enabled(db),
         public_upload_enabled=settings_service.public_uploads_enabled(db, settings),
         public_share_enabled=settings_service.public_share_enabled(db, settings),
+        public_protected_enabled=settings_service.public_protected_enabled(db, settings),
+        public_protected_visitor_create=settings_service.public_protected_visitor_create(
+            db, settings
+        ),
     )
 
 
@@ -74,6 +78,17 @@ def update_runtime_settings(
             actor=current.user,
             **request_audit_context(request),
         )
+    for key, value in (
+        (settings_service.PUBLIC_PROTECTED_ENABLED_KEY, payload.public_protected_enabled),
+        (
+            settings_service.PUBLIC_PROTECTED_VISITOR_CREATE_KEY,
+            payload.public_protected_visitor_create,
+        ),
+    ):
+        if value is not None:
+            settings_service.set_public_protected_switch(
+                db, key=key, enabled=value, actor=current.user, **request_audit_context(request)
+            )
     return _current(db, settings)
 
 

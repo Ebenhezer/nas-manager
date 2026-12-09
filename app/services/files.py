@@ -414,6 +414,11 @@ def rename(
         raise BadRequestError("Cannot rename the root directory")
     if not source.exists():
         raise NotFoundError("Not found", details={"path": rel_path})
+    if public_root is not None:
+        # Phase 19: renaming a protected folder would expose its files.
+        from app.services import protected_folders
+
+        protected_folders.refuse_if_protected(session, settings, source, action="renamed")
     safe = sanitize_entry_name(new_name)
     target = source.parent / safe
     if target.exists():
@@ -469,6 +474,11 @@ def delete(
         raise BadRequestError("Cannot delete the root directory")
     if not target.exists():
         raise NotFoundError("Not found", details={"path": rel_path})
+    protected_id: str | None = None
+    if public_root is not None:
+        from app.services import protected_folders
+
+        protected_id = protected_folders.is_protected_dir(session, settings, target)
     is_dir = target.is_dir() and not target.is_symlink()
     if is_dir:
         if recursive:
@@ -493,6 +503,10 @@ def delete(
         **_audit_ctx(context),
         commit=False,
     )
+    if protected_id is not None:
+        from app.services import protected_folders
+
+        protected_folders.forget_deleted(session, settings, protected_id)
     _journal(
         session,
         settings,

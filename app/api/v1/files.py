@@ -45,7 +45,7 @@ from app.schemas.files import (
     TransferOut,
     TransferProblem,
 )
-from app.services import file_transfers, files, public_locations, removable
+from app.services import file_transfers, files, public_locations, public_share, removable
 from app.services.file_transfers import Location, TransferManager
 
 router = APIRouter(prefix="/files", tags=["files"])
@@ -162,6 +162,12 @@ def list_files(
     settings: Settings = request.app.state.settings
     loc = _access(request, db, current, root, write=False)
     root_path, rel, entries = files.list_dir(db, settings, root_str=root, **loc, rel_path=path)
+    public_root = loc["public_root"]
+    if public_root is not None and rel.strip("/") in {"", "."}:
+        protected = public_share.protected_in(db, public_root)
+        for entry in entries:
+            if entry.is_dir and protected.match(public_root / entry.name):
+                entry.protected = True
     return FileListing(root=root_path, path=rel, entries=entries)
 
 

@@ -17,6 +17,8 @@ class FileEntry(BaseModel):
     size: int
     modified: datetime | None = None
     mode: str
+    # Phase 19: a protected folder at the top of the public share.
+    protected: bool = False
 
 
 class FileListing(BaseModel):

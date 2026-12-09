@@ -18,7 +18,12 @@ class PublicShareEntry(BaseModel):
     path: str
     is_dir: bool
     size: int
-    modified: datetime
+    # None for a protected folder (Phase 19): nothing about its contents is
+    # shown until it is unlocked.
+    modified: datetime | None
+    protected: bool = False
+    # The protected folder's public id, for the unlock call.
+    protected_id: str | None = None
 
 
 class PublicShareListing(BaseModel):

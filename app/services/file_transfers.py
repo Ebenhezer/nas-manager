@@ -162,6 +162,12 @@ def create(
             raise BadRequestError(
                 "The items are already in that folder", details={"path": source.rel}
             )
+        if mode == TRANSFER_MOVE and path.is_dir() and not path.is_symlink():
+            # Phase 19: moving a protected folder would take its files out
+            # of the protection. A copy goes only where staff chose to put it.
+            from app.services import protected_folders
+
+            protected_folders.refuse_if_protected(session, settings, path, action="moved")
         size, count = _measure(path)
         total_bytes += size
         total_files += count

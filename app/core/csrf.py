@@ -45,12 +45,16 @@ class CSRFProtectMiddleware(BaseHTTPMiddleware):
         csrf_cookie_name: str,
         session_cookie_name: str,
         csrf_max_age_seconds: int,
+        extra_cookie_names: tuple[str, ...] = (),
         cookie_secure: bool,
         cookie_samesite: Literal["lax", "strict", "none"],
     ) -> None:
         super().__init__(app)  # type: ignore[arg-type]
         self.csrf_cookie_name = csrf_cookie_name
         self.session_cookie_name = session_cookie_name
+        # Other cookies that grant access (Phase 19: the protected-folder
+        # grant), so a request carrying one is checked like a session.
+        self.extra_cookie_names = extra_cookie_names
         self.csrf_max_age_seconds = csrf_max_age_seconds
         self.cookie_secure = cookie_secure
         self.cookie_samesite = cookie_samesite
@@ -91,6 +95,7 @@ class CSRFProtectMiddleware(BaseHTTPMiddleware):
         return bool(
             request.cookies.get(self.csrf_cookie_name)
             or request.cookies.get(self.session_cookie_name)
+            or any(request.cookies.get(name) for name in self.extra_cookie_names)
         )
 
     def _valid(self, request: Request, cookie_token: str, submitted: str) -> bool:

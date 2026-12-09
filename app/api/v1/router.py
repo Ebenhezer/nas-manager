@@ -15,6 +15,7 @@ from app.api.v1 import (
     health,
     media,
     monitoring,
+    public_protected,
     public_share,
     public_uploads,
     remote_sync,
@@ -45,6 +46,8 @@ api_router.include_router(disks.storage_router)
 api_router.include_router(public_uploads.router_public)
 api_router.include_router(public_uploads.router_admin)
 api_router.include_router(public_share.router)
+api_router.include_router(public_protected.router)
+api_router.include_router(public_protected.admin_router)
 api_router.include_router(api_tokens.router)
 api_router.include_router(api_tokens.admin_router)
 api_router.include_router(uploads.router)

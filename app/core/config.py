@@ -199,6 +199,36 @@ class Settings(BaseSettings):
     public_share_rate_window_seconds: int = Field(default=60, ge=10, le=86400)
 
     # ------------------------------------------------------------------
+    # Protected folders (Phase 19): top-level folders of the public share
+    # that open only with an access code. Inside an unlocked folder a
+    # visitor has full control (browse, download, upload, new folder,
+    # rename, delete). Off until enabled here or on the Settings page;
+    # letting visitors create their own folders is a second switch. Every
+    # limit below exists because strangers get write access.
+    # ------------------------------------------------------------------
+    public_protected_enabled: bool = False
+    public_protected_visitor_create: bool = False
+    public_protected_max_folders: int = Field(default=100, ge=0, le=100_000)
+    public_protected_create_per_ip: int = Field(default=3, ge=0, le=10_000)
+    public_protected_create_window_seconds: int = Field(default=86400, ge=60, le=30 * 86400)
+    public_protected_quota_bytes: int = Field(default=2 * _GIB, ge=1024)
+    public_protected_total_bytes: int = Field(default=20 * _GIB, ge=1024)
+    public_protected_max_file_bytes: int = Field(default=_GIB, ge=1024)
+    # Visitor-created folders nobody has opened for this many days are
+    # removed with their files. 0 keeps them forever; staff folders never
+    # expire.
+    public_protected_idle_days: int = Field(default=30, ge=0, le=3650)
+    public_protected_code_min_length: int = Field(default=6, ge=4, le=128)
+    public_protected_grant_seconds: int = Field(default=12 * 3600, ge=60, le=30 * 86400)
+    # Unlock attempts per client address (sliding window, in-process) and a
+    # persistent per-folder lockout after repeated failures from anywhere.
+    public_protected_unlock_max_attempts: int = Field(default=10, ge=1, le=10_000)
+    public_protected_unlock_window_seconds: int = Field(default=900, ge=10, le=86400)
+    public_protected_lockout_failures: int = Field(default=20, ge=1, le=100_000)
+    public_protected_lockout_seconds: int = Field(default=900, ge=10, le=86400)
+    public_protected_grant_cookie_name: str = "nas_public_grant"
+
+    # ------------------------------------------------------------------
     # API tokens and mobile clients (Phase 6). Tokens are personal,
     # scoped bearer credentials (``Authorization: Bearer nas_...``).
     # NAS_API_TOKEN_MAX_LIFETIME_DAYS=0 allows tokens that never expire.

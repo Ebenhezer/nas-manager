@@ -52,6 +52,7 @@ ROUTE_EVENTS: dict[str, tuple[str, ...]] = {
         A.SETTINGS_UPDATED,
         A.PUBLIC_UPLOAD_TOGGLE_CHANGED,
         A.PUBLIC_SHARE_TOGGLE_CHANGED,
+        A.PUBLIC_PROTECTED_TOGGLE_CHANGED,
     ),
     "PUT /api/v1/settings/public-locations/{feature}": (
         A.PUBLIC_UPLOAD_LOCATION_CHANGED,
@@ -64,6 +65,35 @@ ROUTE_EVENTS: dict[str, tuple[str, ...]] = {
     "PATCH /api/v1/public/uploads/quotas/{uploader_key}": (A.PUBLIC_UPLOAD_QUOTA_CHANGED,),
     "DELETE /api/v1/public/uploads/files/{file_id}": (A.PUBLIC_UPLOAD_FILE_DELETED,),
     "POST /api/v1/public/uploads/cleanup": (A.PUBLIC_UPLOAD_CLEANUP,),
+    "POST /api/v1/public/protected": (
+        A.PUBLIC_PROTECTED_CREATED,
+        A.PUBLIC_PROTECTED_CREATE_REJECTED,
+    ),
+    "POST /api/v1/public/protected/{folder_id}/unlock": (
+        A.PUBLIC_PROTECTED_UNLOCKED,
+        A.PUBLIC_PROTECTED_UNLOCK_FAILED,
+        A.PUBLIC_PROTECTED_LOCKED_OUT,
+    ),
+    "POST /api/v1/public/protected/{folder_id}/upload": (A.PUBLIC_PROTECTED_UPLOADED,),
+    "POST /api/v1/public/protected/{folder_id}/mkdir": (A.PUBLIC_PROTECTED_FOLDER_CREATED,),
+    "POST /api/v1/public/protected/{folder_id}/rename": (A.PUBLIC_PROTECTED_ENTRY_RENAMED,),
+    "DELETE /api/v1/public/protected/{folder_id}/entry": (A.PUBLIC_PROTECTED_ENTRY_DELETED,),
+    "POST /api/v1/public/protected/{folder_id}/code": (
+        A.PUBLIC_PROTECTED_CODE_CHANGED,
+        A.PUBLIC_PROTECTED_UNLOCK_FAILED,
+    ),
+    "POST /api/v1/public/protected/{folder_id}/delete": (
+        A.PUBLIC_PROTECTED_DELETED,
+        A.PUBLIC_PROTECTED_UNLOCK_FAILED,
+    ),
+    "POST /api/v1/protected-folders": (A.PUBLIC_PROTECTED_CREATED,),
+    "POST /api/v1/protected-folders/{folder_id}/code": (A.PUBLIC_PROTECTED_CODE_CHANGED,),
+    "PATCH /api/v1/protected-folders/{folder_id}": (A.PUBLIC_PROTECTED_QUOTA_CHANGED,),
+    "DELETE /api/v1/protected-folders/{folder_id}": (
+        A.PUBLIC_PROTECTED_REMOVED,
+        A.PUBLIC_PROTECTED_DELETED,
+    ),
+    "POST /api/v1/protected-folders/sweep": (A.PUBLIC_PROTECTED_SWEPT,),
     "POST /api/v1/tokens": (A.API_TOKEN_CREATED,),
     "DELETE /api/v1/tokens/{token_id}": (A.API_TOKEN_REVOKED,),
     "DELETE /api/v1/admin/tokens/{token_id}": (A.API_TOKEN_REVOKED,),
@@ -133,6 +163,9 @@ ROUTE_EVENTS: dict[str, tuple[str, ...]] = {
 }
 
 EXEMPT: dict[str, str] = {
+    "POST /api/v1/public/protected/{folder_id}/lock": (
+        "forgets this browser's own grant; grants nothing and changes no files"
+    ),
     "POST /api/v1/disks/{name}/mount/preview": "read-only preview, changes nothing",
     "POST /api/v1/disks/{name}/unmount/preview": "read-only preview, changes nothing",
     "POST /api/v1/storage/raid/{name}/scrub/preview": "read-only preview, changes nothing",

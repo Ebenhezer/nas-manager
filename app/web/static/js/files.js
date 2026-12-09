@@ -267,6 +267,10 @@ function row(entry, index) {
     icon(entry.is_dir ? "folder" : "file", { size: 18, className: entry.is_dir ? "mx-folder-icon" : "fx-file-icon" }),
     el("span", { className: "text-truncate", text: state.searching ? entry.path : entry.name }),
   );
+  if (entry.protected) {
+    // Phase 19: opens at /public only with its access code; managed in Settings.
+    name.append(el("span", { className: "badge text-bg-warning ms-2", text: "🔒 protected", attrs: { title: "Visitors need its access code. Manage it under Settings → Protected folders." } }));
+  }
   const tr = el(
     "tr",
     {

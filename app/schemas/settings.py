@@ -13,6 +13,8 @@ class RuntimeSettings(BaseModel):
     operator_view_files_samba: bool
     public_upload_enabled: bool
     public_share_enabled: bool
+    public_protected_enabled: bool
+    public_protected_visitor_create: bool
 
 
 class RuntimeSettingsUpdate(BaseModel):
@@ -21,6 +23,8 @@ class RuntimeSettingsUpdate(BaseModel):
     operator_view_files_samba: bool | None = None
     public_upload_enabled: bool | None = None
     public_share_enabled: bool | None = None
+    public_protected_enabled: bool | None = None
+    public_protected_visitor_create: bool | None = None
 
 
 class PublicLocationStatus(BaseModel):
