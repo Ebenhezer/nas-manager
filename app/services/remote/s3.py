@@ -242,7 +242,23 @@ def _code(exc: ClientError) -> str:
     return str(exc.response.get("Error", {}).get("Code", ""))
 
 
+_HEAD_HINTS = {
+    301: "the bucket is in another region; set the region",
+    400: "bad request; check the region and endpoint",
+    403: "access denied; check the access key, secret key and the bucket's permissions",
+    404: "no such bucket; check the bucket name (and endpoint)",
+}
+
+
 def _describe(exc: Exception) -> str:
     if isinstance(exc, ClientError):
-        return f"{_code(exc) or 'error'} (HTTP {_status(exc)})"
-    return type(exc).__name__
+        status = _status(exc)
+        message = str(exc.response.get("Error", {}).get("Message", "") or "").strip()
+        text = f"{_code(exc) or 'error'} (HTTP {status})"
+        if message:
+            text += f": {message}"
+        elif exc.operation_name == "HeadBucket" and status in _HEAD_HINTS:
+            text += f": {_HEAD_HINTS[status]}"
+        return text
+    detail = str(exc).strip()
+    return f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__

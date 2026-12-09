@@ -104,11 +104,12 @@ class WebDavProvider(RemoteProvider):
         if response.status_code == 404:
             raise FileNotFoundError(path)
         if response.status_code == 401:
-            raise RemoteError("WebDAV authentication failed")
-        if response.status_code != 207:
             raise RemoteError(
-                f"WebDAV PROPFIND returned HTTP {response.status_code}", details={"path": path}
+                "WebDAV authentication failed (HTTP 401): check the username and password "
+                "(Nextcloud and ownCloud with two-factor login need an app password)"
             )
+        if response.status_code != 207:
+            raise RemoteError(_status_message(response, path), details={"path": path})
         if len(response.content) > _MAX_LISTING_BYTES:
             raise RemoteError("WebDAV listing is too large", details={"path": path})
         return _parse_multistatus(response.content)
@@ -117,7 +118,10 @@ class WebDavProvider(RemoteProvider):
         try:
             items = self._propfind(path, "1", collection=True)
         except FileNotFoundError as exc:
-            raise RemoteError("Remote directory not found", details={"path": path}) from exc
+            where = self._href(path, collection=True)
+            raise RemoteError(
+                f"Remote folder not found (HTTP 404): {where}", details={"path": path}
+            ) from exc
         base = unquote(urlsplit(self._href(path, collection=True)).path).rstrip("/")
         entries: list[RawEntry] = []
         for href_path, raw in items:
@@ -269,3 +273,18 @@ def _http_date(value: str | None) -> datetime | None:
     except (TypeError, ValueError):
         return None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _status_message(response: httpx2.Response, path: str) -> str:
+    """What an unexpected PROPFIND answer means, with the server's reason."""
+    code = response.status_code
+    reason = f"HTTP {code} {response.reason_phrase}".strip()
+    if code in (301, 302, 303, 307, 308):
+        where = response.headers.get("location")
+        hint = f"; use that address as the URL: {where}" if where else ""
+        return f"WebDAV server redirected the request ({reason}){hint}"
+    if code == 403:
+        return f"WebDAV server refused access to '{path or '/'}' ({reason})"
+    if code == 405:
+        return f"This URL does not accept WebDAV requests ({reason}); check the WebDAV path"
+    return f"WebDAV PROPFIND returned {reason}"

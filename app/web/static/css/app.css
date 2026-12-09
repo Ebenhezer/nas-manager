@@ -963,6 +963,45 @@ button.mx-crumb:hover {
   height: 0.5rem;
 }
 
+.mx-upload-link {
+  font-size: inherit;
+  text-decoration: none;
+}
+
+/* Upload details panel (Gallery). */
+.mx-uploads {
+  position: fixed;
+  right: 1rem;
+  bottom: 2.5rem;
+  z-index: 1070;
+  width: min(26rem, calc(100vw - 2rem));
+  font-size: 0.85rem;
+}
+
+.mx-uploads-bar {
+  height: 0.5rem;
+}
+
+.mx-uploads-list {
+  max-height: 14rem;
+  overflow-y: auto;
+}
+
+.mx-uploads-row {
+  padding: 0.3rem 0;
+  border-top: var(--bs-border-width) solid var(--bs-border-color-translucent);
+}
+
+.mx-uploads-name {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.mx-uploads-rowbar {
+  height: 0.25rem;
+  margin-top: 0.2rem;
+}
+
 .mx-context-menu {
   position: fixed;
   z-index: 1080;
@@ -1442,4 +1481,9 @@ body.mx-lightbox-open {
 .sync-browser-list {
   max-height: 14rem;
   overflow-y: auto;
+}
+
+/* Remote Sync: why the last connection test failed. */
+.remote-test-reason {
+  max-width: 28rem;
 }

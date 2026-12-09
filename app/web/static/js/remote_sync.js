@@ -158,6 +158,13 @@ function renderConnections() {
       test.append(badge(conn.last_test_ok ? "ok" : "failed", conn.last_test_ok ? "success" : "danger"));
       test.title = conn.last_test_message || "";
       test.append(` ${when(conn.last_tested_at)}`);
+      if (!conn.last_test_ok && conn.last_test_message) {
+        // The actual reason, not only a tooltip.
+        const reason = document.createElement("div");
+        reason.className = "small text-danger text-break remote-test-reason";
+        reason.textContent = conn.last_test_message;
+        test.append(reason);
+      }
     } else {
       test.textContent = "never";
     }
@@ -179,9 +186,15 @@ function renderConnections() {
 }
 
 async function testConnection(conn) {
+  showInfo(`${conn.name}: testing the connection…`);
   const result = await apiFetch(`/api/v1/remotes/${conn.id}/test`, { method: "POST" });
-  if (result.ok) showInfo(`${conn.name}: ${result.message}`);
-  else showError(`${conn.name}: ${result.message}`);
+  if (result.ok) {
+    hideError();
+    showInfo(`${conn.name}: ${result.message}`);
+  } else {
+    infoBanner.classList.add("d-none");
+    showError(`${conn.name}: connection test failed: ${result.message}`);
+  }
   await loadConnections();
 }
 

@@ -59,7 +59,7 @@ class FtpProvider(RemoteProvider):
             ftp.set_pasv(self.passive)
         except ftplib.error_perm as exc:
             _quiet_close(ftp)
-            raise RemoteError("FTP login refused by the server") from exc
+            raise RemoteError(f"FTP login refused by the server: {exc}") from exc
         except ssl.SSLError as exc:
             _quiet_close(ftp)
             raise RemoteError(f"TLS negotiation with {self.host} failed: {exc}") from exc

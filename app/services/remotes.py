@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import logging
 import secrets as pysecrets
 from datetime import datetime, timedelta
 from typing import Any
@@ -34,6 +35,8 @@ from app.models.remote import PROVIDER_GDRIVE
 from app.services import audit
 from app.services.remote import registry
 from app.services.remote.base import RemoteEntry, RemoteProvider, normalize_remote_path
+
+logger = logging.getLogger(__name__)
 
 OAUTH_CALLBACK_PATH = "/api/v1/remotes/oauth/callback"
 OAUTH_STATE_TTL = timedelta(minutes=10)
@@ -216,6 +219,39 @@ def build_provider(
     return registry.open_provider(row.provider, row.config, stored_secrets(row, cipher), settings)
 
 
+_DETAIL_LABELS = {"presented": "server presented", "expected": "expected"}
+
+
+def describe_failure(exc: BaseException, *, secrets: list[str] | None = None) -> str:
+    """The message of ``exc`` plus its underlying cause and useful details,
+    e.g. ``Cannot reach nas.example:22 (gaierror: Name or service not known)``."""
+    if isinstance(exc, AppError):
+        message = exc.message
+        details = exc.details if isinstance(exc.details, dict) else {}
+        extra = [
+            f"{label} {details[key]}" for key, label in _DETAIL_LABELS.items() if details.get(key)
+        ]
+        if extra:
+            message += f" ({'; '.join(extra)})"
+    else:
+        text = str(exc).strip()
+        message = f"Unexpected error: {type(exc).__name__}" + (f": {text}" if text else "")
+    cause = exc.__cause__
+    # Provider messages of the form "what: why" already carry the cause.
+    if cause is not None and (not isinstance(exc, AppError) or ": " not in exc.message):
+        text = str(cause).strip()
+        if not text and isinstance(cause, TimeoutError):
+            text = "timed out"
+        if text and text not in message:
+            message += f" ({type(cause).__name__}: {text})"
+        elif not text and type(cause).__name__ not in message:
+            message += f" ({type(cause).__name__})"
+    for value in secrets or []:
+        if len(value) >= 4:
+            message = message.replace(value, "********")
+    return message
+
+
 def test_connection(
     session: Session,
     row: RemoteConnection,
@@ -225,13 +261,23 @@ def test_connection(
     actor: User,
     context: dict[str, str | None] | None = None,
 ) -> tuple[bool, str]:
-    """Connect and list the base path; the outcome is stored and audited."""
+    """Connect and list the base path; the outcome is stored and audited.
+
+    A failure reports what actually went wrong (the server's or the
+    library's own message), never just "failed"; stored secrets are masked
+    out of it in case a library echoes one back."""
     try:
         with build_provider(row, cipher, settings) as provider:
             message = provider.test()
         ok = True
-    except AppError as exc:
-        ok, message = False, exc.message
+    except Exception as exc:  # report every failure, expected or not
+        if not isinstance(exc, AppError):
+            logger.warning("unexpected error testing remote connection %s", row.id, exc_info=True)
+        try:
+            known = [str(v) for v in stored_secrets(row, cipher).values() if v]
+        except AppError:
+            known = []
+        ok, message = False, describe_failure(exc, secrets=known)
     row.last_tested_at = utcnow_naive()
     row.last_test_ok = ok
     row.last_test_message = message[:500]

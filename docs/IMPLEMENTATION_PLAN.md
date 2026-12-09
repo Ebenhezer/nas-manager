@@ -797,3 +797,9 @@ Known limitations:
 
 - A scheduled USB job keeps queuing (and failing with "not connected") while its drive is unplugged.
 - Not exercised in a browser here (no Node.js or browser in this environment).
+
+### Gallery uploads (follow-up)
+
+- Uploading while an album is open stores the files in `My library/Albums/<album name>/` and adds them to the album (`album_id` on `POST /media/upload`). Renaming an album does not move files; later uploads use the new name.
+- The Gallery shows an upload panel: destination, overall bytes, speed and time left, each file's state (waiting, %, processing, done, failed with the reason, cancelled), Cancel and Hide. Uploads run one at a time through one queue; leaving the page while uploading asks for confirmation.
+- Not exercised in a browser here (no Node.js or browser in this environment).

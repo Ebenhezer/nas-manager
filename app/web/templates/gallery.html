@@ -157,6 +157,24 @@
   </section>
 </div>
 
+<!-- Upload details (gallery/uploads.js) -->
+<div class="card shadow mx-uploads d-none" id="mx-uploads" role="region" aria-label="Uploads">
+  <div class="card-header d-flex align-items-center gap-2 py-2">
+    <strong class="me-auto small" id="mx-uploads-title" aria-live="polite">Uploading</strong>
+    <button type="button" class="btn btn-sm btn-outline-danger py-0" id="mx-uploads-cancel">Cancel</button>
+    <button type="button" class="btn btn-sm btn-outline-secondary py-0" id="mx-uploads-hide">Hide</button>
+    <button type="button" class="btn-close d-none" id="mx-uploads-close" aria-label="Close the upload details"></button>
+  </div>
+  <div class="card-body py-2">
+    <div class="small text-body-secondary text-truncate" id="mx-uploads-dest"></div>
+    <div class="small" id="mx-uploads-summary"></div>
+    <div class="progress my-2 mx-uploads-bar" id="mx-uploads-bar" role="progressbar" aria-label="Upload progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+      <div class="progress-bar" id="mx-uploads-fill"></div>
+    </div>
+    <ul class="list-unstyled mb-0 mx-uploads-list" id="mx-uploads-list"></ul>
+  </div>
+</div>
+
 <!-- Context menu (positioned at the pointer) -->
 <div class="dropdown-menu mx-context-menu" id="mx-context-menu" role="menu"></div>
 
