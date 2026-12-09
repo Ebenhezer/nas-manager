@@ -9,6 +9,7 @@ All actions are audited.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
@@ -16,10 +17,12 @@ from pathlib import Path
 from typing import Any
 
 from app.core.config import Settings
-from app.core.errors import BadRequestError
+from app.core.errors import BadRequestError, ConflictError
 from app.helper.protocol import (
     intent_digest,
     validate_device_name,
+    validate_format_fstype,
+    validate_format_label,
     validate_fstype,
     validate_mount_options,
     validate_mountpoint,
@@ -27,6 +30,8 @@ from app.helper.protocol import (
 from app.models import User
 from app.schemas.disks import (
     DiskPartition,
+    FormatPartition,
+    FormatPreview,
     HelperStatus,
     MountPreview,
     OperationResult,
@@ -727,6 +732,226 @@ def scrub_array(
         message=f"Started a {result.get('sync_action', 'check')} scrub on {result.get('name')}",
         details=result,
     )
+
+
+# --------------------------------------------------------------------------
+# Formatting a USB disk (``disks:format``)
+# --------------------------------------------------------------------------
+
+# Erasing and creating a file system can take minutes on a slow stick.
+FORMAT_TIMEOUT_SECONDS = 900
+
+
+def _format_args(name: str, label: str | None, fstype: str) -> tuple[str, str]:
+    _device_arg(name)
+    try:
+        return validate_format_fstype(fstype), validate_format_label(label)
+    except ValueError as exc:
+        raise BadRequestError(str(exc)) from exc
+
+
+def _size_text(size: int) -> str:
+    value = float(size)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if value < 1024 or unit == "TiB":
+            return f"{value:.1f} {unit}" if unit != "B" else f"{size} B"
+        value /= 1024
+    return f"{size} B"  # pragma: no cover
+
+
+def _busy_reasons(db: Any, mounts: list[str]) -> list[str]:
+    """Copies and sync jobs on the Files page that use the drive's mounts."""
+    if not mounts:
+        return []
+    from sqlalchemy import select
+
+    from app.models.file_transfer import ACTIVE_STATES, FileTransfer
+
+    rows = db.execute(select(FileTransfer).where(FileTransfer.state.in_(ACTIVE_STATES))).scalars()
+    for row in rows:
+        roots = {row.dest_root}
+        with contextlib.suppress(ValueError, AttributeError):
+            roots.update(str(item.get("root")) for item in json.loads(row.sources or "[]"))
+        if roots & set(mounts):
+            return ["a copy to or from this drive is still running; wait for it or cancel it"]
+    return []
+
+
+def _sync_job_warnings(db: Any, mounts: list[str]) -> list[str]:
+    from sqlalchemy import select
+
+    from app.models.remote import SyncJob
+    from app.services import removable as removable_service
+
+    ids = {ident for mount in mounts if (ident := removable_service.drive_id(mount))}
+    if not ids:
+        return []
+    names = sorted(
+        db.execute(select(SyncJob.name).where(SyncJob.local_drive_id.in_(ids))).scalars()
+    )
+    if not names:
+        return []
+    return [
+        f"sync job(s) {', '.join(names)} use this drive; after formatting, edit them and"
+        " choose the drive again"
+    ]
+
+
+def _format_facts(settings: Settings, name: str) -> dict[str, Any]:
+    return call_helper(settings, "removable.disk", {"name": name})
+
+
+def _format_binding(facts: dict[str, Any], fstype: str, label: str) -> dict[str, Any]:
+    return {
+        "name": facts["name"],
+        "serial": str(facts.get("serial") or ""),
+        "size_bytes": int(facts.get("size_bytes") or 0),
+        "fstype": fstype,
+        "label": label,
+    }
+
+
+def _format_preview(
+    db: Any, settings: Settings, facts: dict[str, Any], fstype: str, label: str
+) -> FormatPreview:
+    from app.services import removable as removable_service
+
+    used = {
+        drive.root: drive.total_bytes - drive.free_bytes
+        for drive in removable_service.list_drives(settings)
+    }
+    partitions = []
+    for part in facts.get("partitions") or []:
+        points = list(part.get("mountpoints") or [])
+        known = [used[point] for point in points if point in used]
+        partitions.append(
+            FormatPartition(
+                name=part["name"],
+                device=part["device"],
+                fstype=part.get("fstype"),
+                label=part.get("label"),
+                size_bytes=int(part.get("size_bytes") or 0),
+                mountpoints=points,
+                used_bytes=known[0] if known else None,
+            )
+        )
+    mounts = list(facts.get("managed_mounts") or [])
+    blockers = list(facts.get("blockers") or [])
+    if not (facts.get("tools") or {}).get(fstype):
+        blockers.append("mkfs.exfat is not installed on the NAS: install exfatprogs")
+    blockers += _busy_reasons(db, mounts)
+    size = int(facts.get("size_bytes") or 0)
+    what = facts.get("model") or facts["device"]
+    warnings = [f"Everything on {what} ({_size_text(size)}) will be erased. This can't be undone."]
+    if any(part.fstype == "linux_raid_member" for part in partitions):
+        warnings.append(
+            "The disk holds RAID data (for example from another NAS); it will be erased too."
+        )
+    if mounts:
+        warnings.append("The drive will be unmounted first and mounted again when it is ready.")
+    warnings += _sync_job_warnings(db, mounts)
+    return FormatPreview(
+        name=facts["name"],
+        device=facts["device"],
+        model=facts.get("model"),
+        serial=str(facts.get("serial") or ""),
+        size_bytes=size,
+        fstype=fstype,
+        label=label,
+        partition_table=str(facts.get("partition_table") or "dos"),
+        partitions=partitions,
+        blockers=blockers,
+        warnings=warnings,
+        intent=intent_digest("removable.format", _format_binding(facts, fstype, label)),
+    )
+
+
+def format_preview(
+    db: Any, settings: Settings, *, name: str, label: str | None, fstype: str = "exfat"
+) -> FormatPreview:
+    """What formatting a USB disk would erase, what blocks it, and the intent."""
+    fstype, label = _format_args(name, label, fstype)
+    return _format_preview(db, settings, _format_facts(settings, name), fstype, label)
+
+
+def format_disk(
+    db: Any,
+    settings: Settings,
+    *,
+    name: str,
+    label: str | None,
+    fstype: str = "exfat",
+    confirm: bool,
+    confirm_name: str,
+    intent: str,
+    actor: User,
+    context: dict[str, Any] | None = None,
+) -> OperationResult:
+    """Erase a USB disk and create one exFAT partition (audited)."""
+    fstype, label = _format_args(name, label, fstype)
+    _validate_confirm(confirm)
+    if confirm_name.strip() != name:
+        raise BadRequestError(f"type the disk name ({name}) to confirm formatting")
+    # Re-check right now: the drive may have been swapped, mounted or put to use.
+    preview = _format_preview(db, settings, _format_facts(settings, name), fstype, label)
+    if preview.blockers:
+        raise ConflictError(
+            f"{preview.device} can't be formatted: " + "; ".join(preview.blockers),
+            details={"blockers": preview.blockers},
+        )
+    if intent != preview.intent:
+        raise BadRequestError(
+            "the drive changed since the preview (or the preview is stale); preview again",
+            details={"op": "removable.format"},
+        )
+    binding = {
+        "name": name,
+        "serial": preview.serial,
+        "size_bytes": preview.size_bytes,
+        "fstype": fstype,
+        "label": label,
+    }
+    payload = {**binding, "intent": intent}
+    details = {**binding, "model": preview.model, "device": preview.device}
+    try:
+        result = call_helper(settings, "removable.format", payload, timeout=FORMAT_TIMEOUT_SECONDS)
+    except Exception as exc:
+        _record_failure(
+            db=db,
+            event=audit.DISK_ACTION_FAILED,
+            actor=actor,
+            target=preview.device,
+            details={"action": "format", **details},
+            context=context,
+            error=exc,
+        )
+        raise
+    audit.record_audit_event(
+        db,
+        event=audit.DISK_FORMATTED,
+        category=audit.CATEGORY_DISK,
+        actor=actor,
+        target_type="block_device",
+        target_id=preview.device,
+        details={
+            **details,
+            "partition": result.get("partition"),
+            "uuid": result.get("uuid"),
+            "partition_table": result.get("partition_table"),
+            "mountpoint": result.get("mountpoint"),
+            "erased": [
+                {"device": part.device, "fstype": part.fstype, "label": part.label}
+                for part in preview.partitions
+            ],
+        },
+        **_audit_ctx(context),
+        commit=False,
+    )
+    db.commit()
+    where = result.get("mountpoint")
+    message = f"Formatted {preview.device} as exFAT ({label})"
+    message += f"; it is ready at {where}" if where else "; it will be mounted in a moment"
+    return OperationResult(ok=True, message=message, details=result)
 
 
 def _record_failure(

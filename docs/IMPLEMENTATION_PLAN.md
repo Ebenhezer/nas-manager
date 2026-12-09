@@ -803,3 +803,34 @@ Known limitations:
 - Uploading while an album is open stores the files in `My library/Albums/<album name>/` and adds them to the album (`album_id` on `POST /media/upload`). Renaming an album does not move files; later uploads use the new name.
 - The Gallery shows an upload panel: destination, overall bytes, speed and time left, each file's state (waiting, %, processing, done, failed with the reason, cancelled), Cancel and Hide. Uploads run one at a time through one queue; leaving the page while uploading asks for confirmation.
 - Not exercised in a browser here (no Node.js or browser in this environment).
+
+## Phase 21: completed
+
+Format a USB drive as exFAT from the Disks page.
+
+Delivered:
+
+- **Helper** (`app/helper/removable.py`):
+  - `disk_facts` describes a whole disk: model, serial, size, partitions, NAS-managed mounts, and blockers (not removable, system mounts, active holders, swap, fstab lines).
+  - `format_disk`, while holding the auto-mounter's lock:
+    1. re-checks the facts against the previewed serial and size;
+    2. unmounts the NAS mounts;
+    3. runs `wipefs` on each partition and then the disk;
+    4. runs `sfdisk` (one partition: MBR type 7, or GPT basic data above 2 TiB);
+    5. runs `mkfs.exfat -L <label>`, then `sync`;
+    6. reconciles, so the new volume mounts.
+  - New ops: `removable.disk` (read-only) and `removable.format` (intent-bound). There are now 17 ops; `_run` can feed stdin.
+- **Permission** `disks:format` (migration 0020 grants it to admin only). The routes are `POST /disks/removable/{name}/format/preview` and `…/format`, which need `confirm: true`, the typed disk name and the intent. The web side also refuses while a Files-page copy uses the drive, and warns about sync jobs bound to it. Audited as `disk.formatted`.
+- **Disks page**: the USB card groups volumes per disk. Admins get **Format…**, which opens a dialog with the label, the facts, what will be erased, blockers and warnings, a type-the-name confirmation, and a busy state that can't be dismissed mid-format.
+- The reason shown for RAID members now explains the options (format to reuse, or assemble with mdadm to read).
+
+Design decisions:
+
+- exFAT only (user decision): it reads and writes on every desktop OS and has no 4 GB limit.
+- Stale RAID superblocks from another NAS are erased, not blockers; an *assembled* array is a blocker.
+- A disk in `/etc/fstab` is refused rather than formatted, because the new UUID would leave a dangling fstab line that can stop the NAS booting.
+
+Known limitations:
+
+- Formatting runs synchronously inside one request (helper timeout 900 s). exFAT creation is quick even on large disks.
+- Not run against a real device here; all tests use fakes.

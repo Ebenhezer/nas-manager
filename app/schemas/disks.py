@@ -166,8 +166,51 @@ class RemovableDevice(BaseModel):
     state: str
     reason: str | None = None
     mountpoint: str | None = None
+    # The whole disk the partition is on (``None`` from an older helper).
+    disk: str | None = None
 
 
 class RemovableDevices(BaseModel):
     automount: bool
     devices: list[RemovableDevice]
+
+
+class FormatPreviewRequest(BaseModel):
+    """Format a USB disk: one exFAT partition over the whole disk."""
+
+    label: str = Field(default="", max_length=32)
+    fstype: str = "exfat"
+
+
+class FormatRequest(FormatPreviewRequest):
+    confirm: bool = False
+    # The disk's name (e.g. ``sdb``), typed by the user to confirm.
+    confirm_name: str = Field(default="", max_length=64)
+    intent: str = Field(default="", max_length=128)
+
+
+class FormatPartition(BaseModel):
+    name: str
+    device: str
+    fstype: str | None = None
+    label: str | None = None
+    size_bytes: int = 0
+    mountpoints: list[str] = []
+    used_bytes: int | None = None
+
+
+class FormatPreview(BaseModel):
+    action: str = "removable.format"
+    name: str
+    device: str
+    model: str | None = None
+    serial: str = ""
+    size_bytes: int
+    fstype: str
+    label: str
+    partition_table: str
+    partitions: list[FormatPartition] = []
+    # Reasons the disk can't be formatted; formatting is refused while any remain.
+    blockers: list[str] = []
+    warnings: list[str] = []
+    intent: str

@@ -46,8 +46,13 @@ def helper_ping(settings: Settings) -> dict[str, Any]:
     return call_helper(settings, "ping", {})
 
 
-def call_helper(settings: Settings, op: str, params: dict[str, Any]) -> dict[str, Any]:
-    """Send one allowlisted operation to the helper and return its result."""
+def call_helper(
+    settings: Settings, op: str, params: dict[str, Any], *, timeout: float | None = None
+) -> dict[str, Any]:
+    """Send one allowlisted operation to the helper and return its result.
+
+    ``timeout`` overrides ``NAS_HELPER_TIMEOUT_SECONDS`` for slow operations
+    (formatting a disk)."""
     if not settings.helper_enabled:
         raise HelperUnavailableError(
             "the privileged helper is not enabled (NAS_HELPER_ENABLED=false); "
@@ -60,7 +65,7 @@ def call_helper(settings: Settings, op: str, params: dict[str, Any]) -> dict[str
         request["request_id"] = request_id
 
     conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    conn.settimeout(settings.helper_timeout_seconds)
+    conn.settimeout(timeout or settings.helper_timeout_seconds)
     try:
         conn.connect(str(socket_path))
     except OSError as exc:

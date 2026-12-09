@@ -28,6 +28,7 @@ PERMISSIONS: list[str] = [
     "uploads:write",
     "disks:read",
     "disks:write",
+    "disks:format",
     "api_tokens:read",
     "api_tokens:write",
     "remotes:read",

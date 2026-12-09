@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import threading
 import time
 from collections import deque
@@ -35,12 +36,13 @@ from app.core.config import Settings
 from app.core.mounts import PROC_MOUNTS, MountEntry, mounts_under, read_mounts
 from app.helper.operations import (
     LSBLK_COLUMNS,
+    SAFE_ENV,
     OperationFailedError,
     ValidationError,
     _run,
     _run_checked,
 )
-from app.helper.protocol import validate_device_name
+from app.helper.protocol import validate_device_name, validate_format_label
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +54,8 @@ FOREIGN_FSTYPES = frozenset({"vfat", "exfat", "ntfs", "ntfs3"})
 BASE_OPTIONS = ("nosuid", "nodev", "noexec", "relatime")
 FSTAB = Path("/etc/fstab")
 PROC_FILESYSTEMS = Path("/proc/filesystems")
+PROC_SWAPS = Path("/proc/swaps")
+SYS_BLOCK = Path("/sys/block")
 
 # A device that failed to mount is retried after this long, not every poll.
 _RETRY_AFTER_SECONDS = 60.0
@@ -62,6 +66,9 @@ _failed: dict[str, tuple[float, str]] = {}
 # The latest pass's view of every removable partition (removable.devices).
 _status: dict[str, DeviceStatus] = {}
 _lock = threading.Lock()
+# Held for a whole reconcile pass and for a whole format, so the auto-mounter
+# never grabs a partition that is being created.
+_work_lock = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -187,6 +194,8 @@ class DeviceStatus:
     state: str
     reason: str | None = None
     mountpoint: str | None = None
+    # The whole disk this partition is on (the Disks page groups by it).
+    disk: str | None = None
 
     def candidate(self) -> Candidate:
         return Candidate(
@@ -200,7 +209,10 @@ class DeviceStatus:
 
 
 _IGNORED_FSTYPES = {
-    "linux_raid_member": "part of a RAID array (managed on the Disks page)",
+    "linux_raid_member": (
+        "part of a RAID array, e.g. from another NAS (not mounted automatically:"
+        " format the disk to reuse it, or assemble the array with mdadm to read it)"
+    ),
     "crypto_luks": "encrypted (LUKS) volume",
     "swap": "swap space",
     "lvm2_member": "LVM volume",
@@ -267,6 +279,7 @@ def inspect(
                 fstype=fstype or None,
                 size_bytes=size,
                 state="pending",
+                disk=str(disk.get("name") or "") or None,
             )
             points = [p for p in [node.get("mountpoint"), *(node.get("mountpoints") or [])] if p]
             probed = {**node, "label": label, "uuid": uuid}
@@ -523,6 +536,11 @@ def reconcile(
     if retry:
         with _lock:
             _failed.clear()
+    with _work_lock:
+        return _reconcile(settings, mounts_path, fstab)
+
+
+def _reconcile(settings: Settings, mounts_path: Path, fstab: Path) -> list[dict[str, Any]]:
     sink: list[dict[str, Any]] = []
     base = ensure_base(settings)
     _unmount_stale(base, read_mounts(mounts_path), sink)
@@ -568,3 +586,279 @@ def run_loop(settings: Settings, stop: threading.Event) -> None:
         except Exception:  # keep polling; the next pass may succeed
             logger.exception("removable drive scan failed")
         stop.wait(settings.removable_poll_seconds)
+
+
+# ---------------------------------------------------------------------------
+# Formatting a whole USB disk (Disks page "Format", ``disks:format``)
+# ---------------------------------------------------------------------------
+
+# MBR addresses at most 2 TiB; bigger disks get a GPT partition table.
+_MBR_LIMIT_BYTES = 2 * 1024**4
+_SFDISK_SCRIPTS = {
+    # One partition over the whole disk, 1 MiB aligned (sfdisk's default).
+    "dos": "label: dos\n,,7\n",  # 7 = exFAT / NTFS
+    "gpt": "label: gpt\n,,EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\n",  # Microsoft basic data
+}
+_PARTITION_WAIT_SECONDS = 10.0
+_MKFS_TIMEOUT_SECONDS = 600
+
+
+def holders_of(disk: str, part: str | None = None) -> list[str]:
+    """Kernel devices built on top of a disk or partition (md, dm, LVM)."""
+    path = SYS_BLOCK / disk / part / "holders" if part else SYS_BLOCK / disk / "holders"
+    try:
+        return sorted(entry.name for entry in path.iterdir())
+    except OSError:
+        return []
+
+
+def active_swaps(path: Path | None = None) -> set[str]:
+    try:
+        lines = (path or PROC_SWAPS).read_text(encoding="utf-8").splitlines()[1:]
+    except OSError:
+        return set()
+    return {line.split()[0] for line in lines if line.split()}
+
+
+def partition_device(name: str) -> str:
+    """The first partition of a disk: sdb → /dev/sdb1, mmcblk0 → /dev/mmcblk0p1."""
+    return f"/dev/{name}p1" if name[-1:].isdigit() else f"/dev/{name}1"
+
+
+def partition_table_for(size_bytes: int) -> str:
+    return "gpt" if size_bytes >= _MBR_LIMIT_BYTES else "dos"
+
+
+def format_tools() -> dict[str, bool]:
+    """Which file systems this system can create."""
+    return {"exfat": shutil.which("mkfs.exfat", path=SAFE_ENV["PATH"]) is not None}
+
+
+def _node_mountpoints(node: dict[str, Any]) -> list[str]:
+    points = [node.get("mountpoint"), *(node.get("mountpoints") or [])]
+    return [str(point) for point in points if point]
+
+
+def disk_facts(
+    lsblk_json: str,
+    name: str,
+    *,
+    base: Path,
+    fstab: FstabArg,
+    mounts: list[MountEntry],
+    probe: Callable[[str], dict[str, str]] | None = None,
+    holders: Callable[[str, str | None], list[str]] = holders_of,
+    swaps: set[str] | None = None,
+) -> dict[str, Any]:
+    """Everything the Format dialog shows about one disk, and why it can't be
+    formatted (``blockers``). Only removable disks nothing else uses qualify."""
+    probe = probe or probe_filesystem
+    swaps = active_swaps() if swaps is None else swaps
+    device = validate_device_name(name)
+    data = json.loads(lsblk_json)
+    disk = next((node for node in data.get("blockdevices") or [] if node.get("name") == name), None)
+    if disk is None:
+        raise ValidationError(f"no such disk: {device}", details={"device": device})
+    blockers: list[str] = []
+    if disk.get("type") != "disk":
+        blockers.append(f"{device} is not a whole disk")
+    if not is_removable_disk(disk):
+        blockers.append(
+            f"{device} is not a USB or removable disk (internal disks can't be formatted here)"
+        )
+    parts = [child for child in disk.get("children") or [] if child.get("type") == "part"]
+    base_prefix = str(base).rstrip("/") + "/"
+    managed: list[str] = []
+    partitions: list[dict[str, Any]] = []
+    # The disk itself is checked too: it may be used whole (a RAID member, a
+    # mount) or, without a partition table, carry the file system itself.
+    for node in [disk, *parts]:
+        node_name = str(node.get("name") or "")
+        try:
+            node_device = validate_device_name(node_name)
+        except ValueError:
+            blockers.append(f"unexpected device name under {device}: {node_name!r}")
+            continue
+        fstype = (node.get("fstype") or "").lower()
+        label = node.get("label") or None
+        uuid = node.get("uuid") or None
+        if not fstype and (node is not disk or not parts):
+            details = probe(node_device)
+            fstype = details.get("TYPE", "").lower()
+            label = label or details.get("LABEL") or None
+            uuid = uuid or details.get("UUID") or None
+        points = set(_node_mountpoints(node))
+        points.update(entry.target for entry in mounts if entry.source == node_device)
+        for point in sorted(points):
+            if point.startswith(base_prefix):
+                managed.append(point)
+            else:
+                blockers.append(
+                    f"{node_device} is mounted at {point} by the system; unmount it first"
+                )
+        children = {str(child.get("name")) for child in node.get("children") or []}
+        children -= {str(part.get("name")) for part in parts}
+        users = sorted(set(holders(name, None if node is disk else node_name)) | children)
+        if users:
+            blockers.append(
+                f"{node_device} is in use by {', '.join(users)} (an active RAID, LVM or"
+                " encrypted volume); stop it first"
+            )
+        if node_device in swaps:
+            blockers.append(f"{node_device} is in use as swap")
+        entry = fstab_match({**node, "label": label, "uuid": uuid}, fstab, mounts)
+        if entry is not None:
+            where = f"line {entry.line_no}: " if entry.line_no else ""
+            blockers.append(
+                f"{node_device} is listed in /etc/fstab ({where}{entry.spec} {entry.target});"
+                " remove or comment out that line first"
+            )
+        if node is disk and parts:
+            continue
+        partitions.append(
+            {
+                "name": node_name,
+                "device": node_device,
+                "fstype": fstype or None,
+                "label": label,
+                "uuid": uuid,
+                "size_bytes": int(node.get("size") or 0),
+                "mountpoints": sorted(points),
+            }
+        )
+    size = int(disk.get("size") or 0)
+    return {
+        "name": name,
+        "device": device,
+        "model": (disk.get("model") or "").strip() or None,
+        "serial": str(disk.get("serial") or "").strip(),
+        "size_bytes": size,
+        "tran": disk.get("tran"),
+        "partition_table": partition_table_for(size),
+        "partitions": partitions,
+        "managed_mounts": sorted(set(managed)),
+        "blockers": list(dict.fromkeys(blockers)),
+    }
+
+
+def current_disk(
+    settings: Settings,
+    name: str,
+    *,
+    mounts_path: Path | None = None,
+    fstab: Path | None = None,
+) -> dict[str, Any]:
+    stdout = _run_checked(["lsblk", "-J", "-b", "-o", LSBLK_COLUMNS])
+    return disk_facts(
+        stdout,
+        name,
+        base=settings.removable_mount_dir,
+        fstab=fstab_entries(fstab or FSTAB),
+        mounts=read_mounts(mounts_path or PROC_MOUNTS),
+    )
+
+
+def _wait_for(device: str, seconds: float = _PARTITION_WAIT_SECONDS) -> None:
+    deadline = time.monotonic() + seconds
+    while not device_exists(device):
+        if time.monotonic() >= deadline:
+            raise OperationFailedError(
+                f"the new partition {device} did not appear; unplug the drive and try again",
+                details={"device": device},
+            )
+        time.sleep(0.2)
+
+
+def format_disk(
+    settings: Settings,
+    name: str,
+    *,
+    label: str,
+    serial: str,
+    size_bytes: int,
+    mounts_path: Path | None = None,
+    fstab: Path | None = None,
+) -> dict[str, Any]:
+    """Erase a USB disk and create one exFAT partition over all of it.
+
+    The disk must still be the one that was previewed (same serial and size),
+    removable and unused by the system. NAS-managed mounts of it are
+    unmounted first; afterwards the new partition is auto-mounted.
+    """
+    label = validate_format_label(label)
+    sink: list[dict[str, Any]] = []
+    with _work_lock:
+        facts = current_disk(settings, name, mounts_path=mounts_path, fstab=fstab)
+        device = facts["device"]
+        if facts["serial"] != serial or facts["size_bytes"] != size_bytes:
+            raise OperationFailedError(
+                f"the drive at {device} is not the one that was previewed; preview it again",
+                details={"device": device},
+            )
+        if facts["blockers"]:
+            raise OperationFailedError(
+                f"{device} can't be formatted: " + "; ".join(facts["blockers"]),
+                details={"device": device, "blockers": facts["blockers"]},
+            )
+        if not format_tools()["exfat"]:
+            raise OperationFailedError(
+                "mkfs.exfat is not installed on the NAS: install exfatprogs",
+                details={"command": "mkfs.exfat"},
+            )
+        for target in facts["managed_mounts"]:
+            result = _run(["umount", target])
+            if result.returncode != 0:
+                raise OperationFailedError(
+                    "the drive is in use (files are open or a copy is running);"
+                    " try again when it is idle",
+                    details={"mountpoint": target, "output": (result.stderr or "").strip()[-300:]},
+                )
+            with contextlib.suppress(OSError):
+                Path(target).rmdir()
+            _record(sink, "unmounted", device=device, mountpoint=target, reason="format")
+        for part in facts["partitions"]:
+            if part["device"] != device:
+                _run_checked(["wipefs", "-a", part["device"]])
+        _run_checked(["wipefs", "-a", device])
+        _run_checked(
+            ["sfdisk", "--wipe", "always", "--wipe-partitions", "always", device],
+            input=_SFDISK_SCRIPTS[facts["partition_table"]],
+            timeout=120,
+        )
+        partition = partition_device(name)
+        _wait_for(partition)
+        _run_checked(["mkfs.exfat", "-L", label, partition], timeout=_MKFS_TIMEOUT_SECONDS)
+        _run_checked(["sync"], timeout=300)
+        uuid = probe_filesystem(partition).get("UUID")
+        with _lock:
+            _failed.pop(partition, None)
+        _record(
+            sink,
+            "formatted",
+            device=device,
+            partition=partition,
+            fstype="exfat",
+            label=label,
+            uuid=uuid,
+            model=facts["model"],
+            serial=facts["serial"],
+        )
+        logger.info("formatted %s as exfat (%s)", device, label)
+    mountpoint = None
+    if settings.removable_automount:
+        try:
+            reconcile(settings, mounts_path=mounts_path, fstab=fstab)
+        except Exception:  # the format worked; the next pass mounts it
+            logger.exception("could not mount %s after formatting", partition)
+        with _lock:
+            status = _status.get(partition)
+            mountpoint = status.mountpoint if status is not None else None
+    return {
+        "device": device,
+        "partition": partition,
+        "fstype": "exfat",
+        "label": label,
+        "uuid": uuid,
+        "partition_table": facts["partition_table"],
+        "mountpoint": mountpoint,
+    }

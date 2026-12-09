@@ -43,6 +43,7 @@ ROUTE_EVENTS: dict[str, tuple[str, ...]] = {
     "DELETE /api/v1/files": (A.FILE_DELETED,),
     "POST /api/v1/files/transfers": (A.FILE_TRANSFER_STARTED,),
     "POST /api/v1/disks/removable/rescan": (A.DISK_REMOVABLE_RESCAN,),
+    "POST /api/v1/disks/removable/{name}/format": (A.DISK_FORMATTED, A.DISK_ACTION_FAILED),
     "POST /api/v1/files/transfers/{transfer_id}/cancel": (A.FILE_TRANSFER_CANCEL_REQUESTED,),
     "POST /api/v1/samba/shares": (A.SAMBA_SHARE_CREATED,),
     "PATCH /api/v1/samba/shares/{share_id}": (A.SAMBA_SHARE_UPDATED,),
@@ -166,6 +167,7 @@ EXEMPT: dict[str, str] = {
     "POST /api/v1/public/protected/{folder_id}/lock": (
         "forgets this browser's own grant; grants nothing and changes no files"
     ),
+    "POST /api/v1/disks/removable/{name}/format/preview": "read-only preview, changes nothing",
     "POST /api/v1/disks/{name}/mount/preview": "read-only preview, changes nothing",
     "POST /api/v1/disks/{name}/unmount/preview": "read-only preview, changes nothing",
     "POST /api/v1/storage/raid/{name}/scrub/preview": "read-only preview, changes nothing",

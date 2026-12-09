@@ -101,6 +101,36 @@ def validate_mount_options(options: str) -> str:
     return ",".join(tokens)
 
 
+# File systems the helper can create on a removable disk (Disks page "Format").
+FORMAT_FSTYPES: frozenset[str] = frozenset({"exfat"})
+DEFAULT_FORMAT_LABEL = "USB"
+# exFAT allows 11 characters; keep to ASCII that every OS shows the same way,
+# and never let a label start with '-' (it is passed to mkfs as an argument).
+FORMAT_LABEL_RE = r"[A-Za-z0-9][A-Za-z0-9 _-]{0,10}"
+
+
+def validate_format_fstype(fstype: str) -> str:
+    value = str(fstype or "").strip().lower()
+    if value not in FORMAT_FSTYPES:
+        raise ValueError(f"cannot format as {fstype!r}; supported: {', '.join(FORMAT_FSTYPES)}")
+    return value
+
+
+def validate_format_label(label: str | None) -> str:
+    """The volume label for a new file system; blank means ``USB``."""
+    import re
+
+    value = str(label or "").strip()
+    if not value:
+        return DEFAULT_FORMAT_LABEL
+    if not re.fullmatch(FORMAT_LABEL_RE, value):
+        raise ValueError(
+            "the drive name must be 1-11 letters, digits, spaces, '_' or '-', "
+            "starting with a letter or digit"
+        )
+    return value
+
+
 # --------------------------------------------------------------------------
 # Framing
 # --------------------------------------------------------------------------

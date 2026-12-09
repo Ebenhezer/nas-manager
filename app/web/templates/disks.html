@@ -23,7 +23,8 @@
       Internal disks stay manual (below), so a data disk is never attached by accident.
       {% if can('files:read') or can('removable:read') %}Open plugged-in drives on the <a href="/files">Files</a> page to copy files to and from them.{% endif %}
     </p>
-    <ul class="list-unstyled mb-0" id="usb-list"></ul>
+    <div id="usb-notice" class="alert alert-success d-none" role="status"></div>
+    <ul class="list-unstyled mb-0" id="usb-list" data-can-format="{{ 'true' if can('disks:format') else 'false' }}"></ul>
   </div>
 </div>
 
@@ -147,6 +148,46 @@
     </div>
   </div>
 </div>
+{% if can('disks:format') %}
+<div class="modal fade" id="format-modal" tabindex="-1" aria-labelledby="format-modal-title" aria-hidden="true" data-bs-backdrop="static" data-bs-keyboard="false">
+  <div class="modal-dialog modal-dialog-centered">
+    <form class="modal-content" id="format-form" novalidate>
+      <div class="modal-header">
+        <h2 class="modal-title h5" id="format-modal-title">Format USB drive</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close" id="format-close"></button>
+      </div>
+      <div class="modal-body">
+        <p class="small text-body-secondary">
+          Erases the whole drive and creates one <strong>exFAT</strong> volume: it works on Windows, Mac and Linux,
+          with no 4&nbsp;GB file limit. The NAS mounts it again when it is ready.
+        </p>
+        <dl class="row small mb-2" id="format-facts"></dl>
+        <div class="mb-3">
+          <label class="form-label" for="format-label">Drive name</label>
+          <input class="form-control" id="format-label" maxlength="11" pattern="[A-Za-z0-9][A-Za-z0-9 _-]{0,10}" spellcheck="false" autocomplete="off" aria-describedby="format-label-help">
+          <div class="form-text" id="format-label-help">Up to 11 letters, digits, spaces, _ or -. Shown when the drive is plugged in.</div>
+        </div>
+        <div id="format-erase" class="mb-2"></div>
+        <ul id="format-blockers" class="small text-danger mb-2"></ul>
+        <ul id="format-warnings" class="small mb-3"></ul>
+        <div class="mb-1" id="format-confirm-group">
+          <label class="form-label" for="format-confirm">Type <strong id="format-confirm-name"></strong> to confirm</label>
+          <input class="form-control" id="format-confirm" spellcheck="false" autocomplete="off">
+        </div>
+        <div id="format-busy" class="d-none d-flex align-items-center gap-2 mt-3" role="status">
+          <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+          <span>Formatting… don't unplug the drive. This can take a few minutes.</span>
+        </div>
+        <div id="format-error" class="alert alert-danger d-none mt-3 mb-0" role="alert"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal" id="format-cancel">Cancel</button>
+        <button type="submit" class="btn btn-danger" id="format-submit" disabled>Erase and format</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endif %}
 {% endblock %}
 {% block scripts %}
 <script type="module" src="{{ url_for('static', path='js/disks.js') }}"></script>

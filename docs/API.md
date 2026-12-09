@@ -321,7 +321,7 @@ Discovery is **read-only** and goes through the privileged helper; every respons
 - `GET /disks/{name}` → the block device and its children (partition/md/…).
 - `GET /disks/{name}/smart` → SMART health summary: `health` (`passed`/`failed`), model/serial/firmware, temperature, capacity and up to 12 attributes. Devices without SMART return `available: false` with the smartctl exit code, not an error.
 - `GET /disks/status` → `{"enabled", "available", "socket", "error", "removable_automount", "removable_mount_dir"}` (helper reachability probe; the UI shows an offline badge when it fails; the last two come from the helper itself, Phase 16).
-- `GET /disks/removable` (`disks:read`) → `{"automount", "devices": [{"name", "device", "label", "uuid", "fstype", "size_bytes", "state": "pending"|"mounted"|"failed"|"unsupported"|"ignored", "reason", "mountpoint"}]}`: every partition of a USB/removable disk from the helper's last pass, and why it is or is not mounted (Phase 16).
+- `GET /disks/removable` (`disks:read`) → `{"automount", "devices": [{"name", "device", "label", "uuid", "fstype", "size_bytes", "state": "pending"|"mounted"|"failed"|"unsupported"|"ignored", "reason", "mountpoint", "disk"}]}` (`disk` is the whole disk the partition is on): every partition of a USB/removable disk from the helper's last pass, and why it is or is not mounted (Phase 16).
 - `POST /disks/removable/rescan` (`disks:write`) → the same shape after an immediate pass that also retries earlier mount failures. Audited as `disk.removable_rescan`.
 - `GET /storage/volumes` → mounted volumes (`target`, `source`, `fs_type`, `options`, `used_bytes`, `avail_bytes`, `size_bytes`).
 - `GET /storage/raid` → `{"arrays": [{"name": "md0", "path": "/dev/md0", "level": "raid1", "state": "active", "size_bytes": ..., "active_disks": 2, "total_disks": 2, "sync_action": null, "degraded": false, "members": [{"device": "sdb1", "state": "active sync"}]}], "detail_scan": "..."}`.
@@ -335,6 +335,23 @@ Every action has a `…/preview` endpoint that shows the exact plan, data-loss w
 - `POST /disks/{name}/unmount/preview` — body `{"mountpoint": null}` resolves the device's current mount point when omitted (400 if it has several).
 - `POST /disks/{name}/unmount` — body `{"mountpoint": "/mnt/data", "confirm": true, "intent": "..."}`. The helper refuses when the device is not mounted at that exact mount point.
 - `POST /storage/raid/{name}/scrub/preview` and `POST /storage/raid/{name}/scrub` — body for the confirm call `{"confirm": true, "intent": "..."}`. Starts a **check** scrub only (`md/sync_action = check`; never `repair`), audited as `raid.scrub_started`.
+
+#### Formatting a USB disk (`disks:format`)
+
+Erases a whole USB/removable disk and creates one exFAT volume over it (MBR, or GPT above 2 TiB). `disks:format` is a separate permission, granted to the built-in admin role only; `disks:write` does not include it.
+
+- `POST /disks/removable/{name}/format/preview` — body `{"label": "Backup", "fstype": "exfat"}` (`name` is the whole disk, e.g. `sdb`; the label is 1-11 letters, digits, spaces, `_` or `-`, starting with a letter or digit; blank means `USB`; `exfat` is the only format). Returns `{"name", "device", "model", "serial", "size_bytes", "fstype", "label", "partition_table", "partitions": [{"name", "device", "fstype", "label", "size_bytes", "mountpoints", "used_bytes"}], "blockers": [...], "warnings": [...], "intent"}`. `blockers` lists why it can't be formatted now:
+  - not a USB/removable disk;
+  - mounted by the system outside `NAS_REMOVABLE_MOUNT_DIR`;
+  - part of an active RAID/LVM/encrypted volume, or used as swap;
+  - listed in `/etc/fstab`;
+  - `mkfs.exfat` missing;
+  - a Files-page copy to or from it still running.
+
+  Stale RAID members from another NAS are **not** blockers: they are erased.
+- `POST /disks/removable/{name}/format` — body adds `"confirm": true`, `"confirm_name": "<name>"` (the disk name typed by the user) and the preview's `intent`. The checks are repeated. A blocker gives 409; a wrong name or a stale intent gives 400. The helper re-checks too, and refuses if the disk's serial or size no longer match the preview (a different drive on the same name).
+
+  NAS-managed mounts of the disk are unmounted first, then `wipefs`, `sfdisk` and `mkfs.exfat` run, and the new volume is auto-mounted. Returns `{"ok": true, "message": "Formatted /dev/sdb as exFAT (Backup); it is ready at /media/nas-manager/Backup", "details": {"partition", "uuid", "mountpoint", ...}}`. Audited as `disk.formatted` (with model, serial and what was erased), or `disk.action_failed`.
 
 The Samba page's `POST /samba/apply` integrates with the same helper (see above).
 

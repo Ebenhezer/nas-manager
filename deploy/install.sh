@@ -203,6 +203,14 @@ install -d -o root -g "$SERVICE_USER" -m 0750 "$ETC_DIR"
 # service group may enter it to read and copy files.
 install -d -o root -g "$SERVICE_USER" -m 0750 /media/nas-manager
 
+# Formatting USB drives from the Disks page needs these tools (optional: the
+# Format dialog explains what is missing).
+for tool in wipefs sfdisk mkfs.exfat; do
+    if ! PATH=/usr/sbin:/usr/bin:/sbin:/bin command -v "$tool" >/dev/null; then
+        log "note: $tool not found; formatting USB drives needs it (apt install exfatprogs fdisk util-linux)"
+    fi
+done
+
 # Create the env file from the template only on the first install; an
 # existing file holds your settings and is never overwritten.
 if [[ -e $ENV_FILE ]]; then

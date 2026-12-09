@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from app.core.config import Settings
-from app.core.mounts import mounts_under, parse_mounts
+from app.core.mounts import MountEntry, mounts_under, parse_mounts
 from app.helper import operations, removable
 
 from .test_helper import make_settings
@@ -173,10 +173,18 @@ class FakeSystem:
         self.listing = lsblk()
         self.calls: list[list[str]] = []
         self.fail_mount = False
+        self.busy = False
+        self.stdin: dict[str, str] = {}
         mounts.write_text("proc /proc proc rw 0 0\n")
 
-    def __call__(self, argv: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+    def __call__(self, argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         self.calls.append(list(argv))
+        if kwargs.get("input") is not None:
+            self.stdin[argv[0]] = str(kwargs["input"])
+        if argv[0] in {"wipefs", "sfdisk", "mkfs.exfat"}:
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        if argv[0] == "umount" and self.busy:
+            return subprocess.CompletedProcess(argv, 32, stdout="", stderr="target is busy")
         if argv[0] == "lsblk":
             return subprocess.CompletedProcess(argv, 0, stdout=self.listing, stderr="")
         if argv[0] == "mount":
@@ -375,10 +383,10 @@ def test_every_removable_partition_gets_a_state_and_reason() -> None:
         s.name: s for s in removable.inspect(listing, fstab={"UUID=F1"}, probe=lambda d: {})
     }
     assert statuses["sdb1"].state == "pending"
-    assert (statuses["sdb2"].state, statuses["sdb2"].reason) == (
-        "ignored",
-        "part of a RAID array (managed on the Disks page)",
-    )
+    assert statuses["sdb2"].state == "ignored"
+    assert "RAID array" in (statuses["sdb2"].reason or "")
+    assert "format the disk" in (statuses["sdb2"].reason or "")
+    assert {status.disk for status in statuses.values()} == {"sdb"}
     assert (statuses["sdb3"].state, statuses["sdb3"].reason) == (
         "unsupported",
         "unsupported file system: zfs_member",
@@ -468,3 +476,204 @@ def test_kernel_name_line_for_an_unused_mount_point_is_still_respected(tmp_path:
         removable.inspect(listing, fstab=fstab, mounts=busy, probe=lambda d: {})[0].state
         == "pending"
     )
+
+
+# ---------------------------------------------------------------------------
+# Formatting a USB disk
+# ---------------------------------------------------------------------------
+
+
+def raid_part(name: str, label: str) -> dict[str, Any]:
+    node = part(name, "linux_raid_member", label=label, uuid=None)
+    node["size"] = 2_000_000_000
+    return node
+
+
+def asustor_disk(**extra: Any) -> dict[str, Any]:
+    """A disk from an ASUSTOR NAS in a USB dock: stale RAID members, nothing assembled."""
+    options: dict[str, Any] = {
+        "model": "WDC WD10EFRX",
+        "serial": "WD-123",
+        "size": 1_000_204_886_016,
+    }
+    options.update(extra)
+    children = [
+        raid_part("sdb2", "AS1002T-22CB:0"),
+        raid_part("sdb3", "STORAGE:126"),
+        raid_part("sdb4", "AS1002T-22CB:1"),
+    ]
+    return disk("sdb", children=children, **options)
+
+
+def facts(*disks: dict[str, Any], name: str = "sdb", **kwargs: Any) -> dict[str, Any]:
+    options: dict[str, Any] = {
+        "base": Path("/media/nas-manager"),
+        "fstab": [],
+        "mounts": [],
+        "probe": lambda device: {},
+        "holders": lambda disk, part=None: [],
+        "swaps": set(),
+    }
+    options.update(kwargs)
+    return removable.disk_facts(lsblk(*disks), name, **options)
+
+
+def test_a_disk_from_another_nas_can_be_formatted() -> None:
+    found = facts(asustor_disk())
+    assert found["blockers"] == []
+    assert found["serial"] == "WD-123" and found["model"] == "WDC WD10EFRX"
+    assert found["partition_table"] == "dos"
+    assert [p["device"] for p in found["partitions"]] == ["/dev/sdb2", "/dev/sdb3", "/dev/sdb4"]
+    assert {p["fstype"] for p in found["partitions"]} == {"linux_raid_member"}
+
+
+def test_a_stick_without_a_partition_table_is_its_own_volume() -> None:
+    found = facts(disk("sda", fstype="exfat", label="UDISK", uuid="A4EB-A75F"), name="sda")
+    assert found["blockers"] == []
+    assert [(p["device"], p["fstype"]) for p in found["partitions"]] == [("/dev/sda", "exfat")]
+
+
+def test_format_blockers() -> None:
+    def blockers(*disks: dict[str, Any], **kwargs: Any) -> str:
+        return " | ".join(facts(*disks, **kwargs)["blockers"])
+
+    internal = disk("sdb", tran="sata", children=[part("sdb1", "ext4")])
+    assert "not a USB or removable disk" in blockers(internal)
+    system = disk("sdb", children=[part("sdb1", "ext4", mountpoint="/")])
+    assert "mounted at / by the system" in blockers(system)
+    elsewhere = [MountEntry("/dev/sdb1", "/mnt/usb", "vfat", ("rw",))]
+    assert "mounted at /mnt/usb" in blockers(disk("sdb", children=[part("sdb1")]), mounts=elsewhere)
+    fstab = [removable.FstabEntry("UUID=AB12-CD34", "/mnt/usb", "vfat", 3)]
+    text = blockers(disk("sdb", children=[part("sdb1")]), fstab=fstab)
+    assert "/etc/fstab (line 3: UUID=AB12-CD34 /mnt/usb)" in text
+    assembled = blockers(
+        asustor_disk(), holders=lambda disk, part=None: ["md127"] if part == "sdb4" else []
+    )
+    assert "/dev/sdb4 is in use by md127" in assembled
+    swap = blockers(disk("sdb", children=[part("sdb1", "swap")]), swaps={"/dev/sdb1"})
+    assert "in use as swap" in swap
+    with pytest.raises(operations.ValidationError):
+        facts(asustor_disk(), name="sdz")
+
+
+def test_nas_managed_mounts_are_not_blockers() -> None:
+    node = part("sdb1", mountpoint="/media/nas-manager/STICK")
+    found = facts(disk("sdb", children=[node]))
+    assert found["blockers"] == []
+    assert found["managed_mounts"] == ["/media/nas-manager/STICK"]
+
+
+def test_partition_names_and_tables() -> None:
+    assert removable.partition_device("sdb") == "/dev/sdb1"
+    assert removable.partition_device("mmcblk0") == "/dev/mmcblk0p1"
+    assert removable.partition_table_for(64 * 1024**3) == "dos"
+    assert removable.partition_table_for(4 * 1024**4) == "gpt"
+
+
+@pytest.fixture
+def formatting(
+    settings: Settings, system: FakeSystem, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    fstab = tmp_path / "fstab"
+    fstab.write_text("")
+    monkeypatch.setattr(removable, "device_exists", lambda device: True)
+    monkeypatch.setattr(removable, "holders_of", lambda disk, part=None: [])
+    monkeypatch.setattr(removable, "active_swaps", lambda path=None: set())
+    monkeypatch.setattr(removable, "format_tools", lambda: {"exfat": True})
+    monkeypatch.setattr(removable, "FSTAB", fstab)
+    return fstab
+
+
+def _format(settings: Settings, system: FakeSystem, **kwargs: Any) -> dict[str, Any]:
+    options: dict[str, Any] = {
+        "label": "Backup",
+        "serial": "WD-123",
+        "size_bytes": 1_000_204_886_016,
+        "mounts_path": system.mounts,
+    }
+    options.update(kwargs)
+    return removable.format_disk(settings, "sdb", **options)
+
+
+def test_format_wipes_partitions_and_creates_one_exfat_volume(
+    settings: Settings, system: FakeSystem, formatting: Path
+) -> None:
+    system.listing = lsblk(asustor_disk())
+    result = _format(settings, system)
+    assert result["partition"] == "/dev/sdb1" and result["fstype"] == "exfat"
+    assert result["partition_table"] == "dos"
+    work = [call for call in system.calls if call[0] in {"wipefs", "sfdisk", "mkfs.exfat"}]
+    assert work == [
+        ["wipefs", "-a", "/dev/sdb2"],
+        ["wipefs", "-a", "/dev/sdb3"],
+        ["wipefs", "-a", "/dev/sdb4"],
+        ["wipefs", "-a", "/dev/sdb"],
+        ["sfdisk", "--wipe", "always", "--wipe-partitions", "always", "/dev/sdb"],
+        ["mkfs.exfat", "-L", "Backup", "/dev/sdb1"],
+    ]
+    assert system.stdin["sfdisk"] == "label: dos\n,,7\n"
+    assert [e["action"] for e in removable.drain_events()] == ["formatted"]
+
+
+def test_format_uses_gpt_on_big_disks(
+    settings: Settings, system: FakeSystem, formatting: Path
+) -> None:
+    system.listing = lsblk(asustor_disk(size=4 * 1024**4))
+    _format(settings, system, size_bytes=4 * 1024**4)
+    assert system.stdin["sfdisk"].startswith("label: gpt\n")
+
+
+def test_format_refuses_a_different_drive_or_a_blocked_one(
+    settings: Settings, system: FakeSystem, formatting: Path
+) -> None:
+    system.listing = lsblk(asustor_disk())
+    with pytest.raises(operations.OperationFailedError, match="not the one that was previewed"):
+        _format(settings, system, serial="OTHER")
+    formatting.write_text("UUID=AB12-CD34 /mnt/usb vfat noauto 0 0\n")
+    stick = disk("sdb", serial="WD-123", size=8_000_000_000, children=[part("sdb1")])
+    system.listing = lsblk(stick)
+    with pytest.raises(operations.OperationFailedError, match="fstab"):
+        _format(settings, system, size_bytes=8_000_000_000)
+    assert not [call for call in system.calls if call[0] in {"wipefs", "sfdisk", "mkfs.exfat"}]
+
+
+def test_format_unmounts_the_nas_mount_first_and_stops_when_busy(
+    settings: Settings, system: FakeSystem, formatting: Path
+) -> None:
+    target = str(settings.removable_mount_dir / "STICK")
+    with system.mounts.open("a") as fh:
+        fh.write(f"/dev/sdb1 {target} vfat rw 0 0\n")
+    listing = disk(
+        "sdb", serial="WD-123", size=8_000_000_000, children=[part("sdb1", mountpoint=target)]
+    )
+    system.listing = lsblk(listing)
+    system.busy = True
+    with pytest.raises(operations.OperationFailedError, match="in use"):
+        _format(settings, system, size_bytes=8_000_000_000)
+    assert not [call for call in system.calls if call[0] == "wipefs"]
+    system.busy = False
+    _format(settings, system, size_bytes=8_000_000_000)
+    umount = system.calls.index(["umount", target])
+    assert umount < system.calls.index(["wipefs", "-a", "/dev/sdb1"])
+
+
+def test_format_op_validates_label_and_intent(settings: Settings) -> None:
+    from app.helper.protocol import intent_digest
+
+    params: dict[str, Any] = {
+        "name": "sdb",
+        "serial": "WD-123",
+        "size_bytes": 10,
+        "fstype": "exfat",
+        "label": "Backup",
+    }
+    for label in ("-x", "far too long a name", "a/b"):
+        with pytest.raises(operations.ValidationError):
+            operations.dispatch("removable.format", {**params, "label": label}, settings)
+    with pytest.raises(operations.ValidationError):
+        operations.dispatch("removable.format", {**params, "fstype": "ntfs"}, settings)
+    with pytest.raises(operations.IntentMismatchError):
+        operations.dispatch("removable.format", {**params, "intent": "x"}, settings)
+    other = intent_digest("removable.format", {**params, "label": "Other"})
+    with pytest.raises(operations.IntentMismatchError):
+        operations.dispatch("removable.format", {**params, "intent": other}, settings)

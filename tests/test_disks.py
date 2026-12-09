@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -279,13 +280,45 @@ def csrf_header(disks_client: TestClient) -> dict[str, str]:
 
 calls: list[tuple[str, dict[str, object]]] = []
 
+# What the helper reports about an old NAS disk plugged in over USB.
+USB_DISK_FACTS: dict[str, object] = {
+    "name": "sdb",
+    "device": "/dev/sdb",
+    "model": "WDC WD10EFRX",
+    "serial": "WD-123456",
+    "size_bytes": 1_000_204_886_016,
+    "tran": "usb",
+    "partition_table": "dos",
+    "partitions": [
+        {
+            "name": f"sdb{n}",
+            "device": f"/dev/sdb{n}",
+            "fstype": "linux_raid_member",
+            "label": f"AS1002T:{n}",
+            "uuid": None,
+            "size_bytes": 2_000_000_000,
+            "mountpoints": [],
+        }
+        for n in (2, 3, 4)
+    ],
+    "managed_mounts": [],
+    "blockers": [],
+    "tools": {"exfat": True},
+}
+
 
 @pytest.fixture
 def fake_helper(monkeypatch: pytest.MonkeyPatch) -> None:
     """Substitute the helper client with canned discovery/action responses."""
     calls.clear()
 
-    def call_helper(settings: Settings, op: str, params: dict[str, object]) -> dict[str, object]:
+    def call_helper(
+        settings: Settings,
+        op: str,
+        params: dict[str, object],
+        *,
+        timeout: float | None = None,
+    ) -> dict[str, object]:
         if op == "ping":
             return {"pong": True}
         if op == "disk.list":
@@ -325,6 +358,20 @@ def fake_helper(monkeypatch: pytest.MonkeyPatch) -> None:
             }
             calls.append((op, dict(params)))
             return {"automount": True, "events": [], "devices": [device]}
+        if op == "removable.disk":
+            calls.append((op, dict(params)))
+            return dict(USB_DISK_FACTS, name=str(params["name"]))
+        if op == "removable.format":
+            calls.append((op, {**params, "timeout": timeout}))
+            return {
+                "device": "/dev/sdb",
+                "partition": "/dev/sdb1",
+                "fstype": "exfat",
+                "label": params["label"],
+                "uuid": "1A2B-3C4D",
+                "partition_table": "dos",
+                "mountpoint": f"/media/nas-manager/{params['label']}",
+            }
         raise AssertionError(f"fake_helper got unexpected op {op!r}")
 
     monkeypatch.setattr(disks_service, "call_helper", call_helper)
@@ -689,3 +736,159 @@ def test_removable_devices_and_retry(
             select(AuditEvent.event).where(AuditEvent.event == "disk.removable_rescan")
         ).all()
     assert len(events) == 1
+
+
+def _format(client: TestClient, headers: dict[str, str], **body: object) -> Any:
+    payload: dict[str, object] = {"label": "Backup", "fstype": "exfat"}
+    payload.update(body)
+    return client.post("/api/v1/disks/removable/sdb/format", json=payload, headers=headers)
+
+
+def test_format_preview_then_confirm_erases_and_is_audited(
+    disks_app: FastAPI, disks_client: TestClient, csrf_header: dict[str, str], fake_helper: None
+) -> None:
+    preview = disks_client.post(
+        "/api/v1/disks/removable/sdb/format/preview",
+        json={"label": "Backup"},
+        headers=csrf_header,
+    )
+    assert preview.status_code == 200, preview.text
+    body = preview.json()
+    assert body["blockers"] == [] and body["intent"]
+    assert body["label"] == "Backup" and body["fstype"] == "exfat"
+    assert any("RAID" in warning for warning in body["warnings"])
+    assert any("erased" in warning for warning in body["warnings"])
+
+    # The typed name and the explicit confirmation are both required.
+    assert _format(disks_client, csrf_header, intent=body["intent"]).status_code == 400
+    wrong = _format(
+        disks_client, csrf_header, confirm=True, confirm_name="sda", intent=body["intent"]
+    )
+    assert wrong.status_code == 400 and "sdb" in wrong.json()["error"]["message"]
+    # A different label than previewed: the intent no longer matches.
+    stale = _format(
+        disks_client,
+        csrf_header,
+        label="Other",
+        confirm=True,
+        confirm_name="sdb",
+        intent=body["intent"],
+    )
+    assert stale.status_code == 400
+    assert not [call for call in calls if call[0] == "removable.format"]
+
+    done = _format(
+        disks_client, csrf_header, confirm=True, confirm_name="sdb", intent=body["intent"]
+    )
+    assert done.status_code == 200, done.text
+    assert "/media/nas-manager/Backup" in done.json()["message"]
+    sent = next(params for op, params in calls if op == "removable.format")
+    assert sent["serial"] == "WD-123456" and sent["size_bytes"] == 1_000_204_886_016
+    assert sent["timeout"] == disks_service.FORMAT_TIMEOUT_SECONDS
+    assert sent["intent"] == body["intent"]
+
+    from sqlalchemy import select
+
+    from app.models import AuditEvent
+
+    with disks_app.state.db.session_factory() as session:
+        row = session.execute(
+            select(AuditEvent).where(AuditEvent.event == "disk.formatted")
+        ).scalar_one()
+    assert row.target_id == "/dev/sdb"
+    assert "WD-123456" in str(row.details)
+
+
+def test_format_is_refused_while_blocked_or_busy(
+    disks_app: FastAPI,
+    disks_client: TestClient,
+    csrf_header: dict[str, str],
+    fake_helper: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    preview = disks_client.post(
+        "/api/v1/disks/removable/sdb/format/preview", json={"label": "Backup"}, headers=csrf_header
+    ).json()
+    monkeypatch.setitem(USB_DISK_FACTS, "blockers", ["/dev/sdb1 is listed in /etc/fstab (line 3)"])
+    blocked = _format(
+        disks_client, csrf_header, confirm=True, confirm_name="sdb", intent=preview["intent"]
+    )
+    assert blocked.status_code == 409
+    assert "fstab" in blocked.json()["error"]["message"]
+    assert not [call for call in calls if call[0] == "removable.format"]
+
+    monkeypatch.setitem(USB_DISK_FACTS, "blockers", [])
+    monkeypatch.setitem(USB_DISK_FACTS, "tools", {"exfat": False})
+    missing = disks_client.post(
+        "/api/v1/disks/removable/sdb/format/preview", json={}, headers=csrf_header
+    ).json()
+    assert any("exfatprogs" in blocker for blocker in missing["blockers"])
+    assert missing["label"] == "USB"
+
+    bad = disks_client.post(
+        "/api/v1/disks/removable/sdb/format/preview",
+        json={"label": "-rf /"},
+        headers=csrf_header,
+    )
+    assert bad.status_code == 400
+
+
+def test_format_needs_the_disks_format_permission(
+    disks_app: FastAPI, disks_admin: User, fake_helper: None
+) -> None:
+    from app.services.users_service import create_user
+
+    with disks_app.state.db.session_factory() as session:
+        create_user(
+            session,
+            username="op2",
+            password=ADMIN_PASSWORD,
+            display_name=None,
+            email=None,
+            role_names=["operator"],
+            groups=[],
+            settings=disks_app.state.settings,
+            actor=disks_admin,
+        )
+    with TestClient(disks_app) as client:
+        login(client, "op2", ADMIN_PASSWORD)
+        headers = {"X-CSRF-Token": client.cookies["nas_csrf"]}
+        preview = client.post(
+            "/api/v1/disks/removable/sdb/format/preview", json={}, headers=headers
+        )
+        assert preview.status_code == 403
+        assert _format(client, headers, confirm=True, confirm_name="sdb").status_code == 403
+        page = client.get("/disks")
+        assert page.status_code == 200
+        assert 'id="format-modal"' not in page.text
+        assert 'data-can-format="false"' in page.text
+    assert not [call for call in calls if call[0].startswith("removable.")]
+
+
+def test_format_waits_for_running_copies(
+    disks_app: FastAPI,
+    disks_client: TestClient,
+    csrf_header: dict[str, str],
+    fake_helper: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.models.file_transfer import FileTransfer
+
+    mount = "/media/nas-manager/STICK"
+    monkeypatch.setitem(USB_DISK_FACTS, "managed_mounts", [mount])
+    with disks_app.state.db.session_factory() as session:
+        session.add(
+            FileTransfer(
+                mode="copy",
+                sources=json.dumps([{"root": "/srv/nas", "path": "a.txt"}]),
+                dest_root=mount,
+                conflict="skip",
+                state="running",
+            )
+        )
+        session.commit()
+    preview = disks_client.post(
+        "/api/v1/disks/removable/sdb/format/preview", json={}, headers=csrf_header
+    ).json()
+    assert any("copy" in blocker for blocker in preview["blockers"])
+    assert any("unmounted first" in warning for warning in preview["warnings"])
