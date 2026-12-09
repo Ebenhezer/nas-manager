@@ -340,15 +340,16 @@ Every action has a `…/preview` endpoint that shows the exact plan, data-loss w
 
 Erases a whole USB/removable disk and creates one exFAT volume over it (MBR, or GPT above 2 TiB). `disks:format` is a separate permission, granted to the built-in admin role only; `disks:write` does not include it.
 
-- `POST /disks/removable/{name}/format/preview` — body `{"label": "Backup", "fstype": "exfat"}` (`name` is the whole disk, e.g. `sdb`; the label is 1-11 letters, digits, spaces, `_` or `-`, starting with a letter or digit; blank means `USB`; `exfat` is the only format). Returns `{"name", "device", "model", "serial", "size_bytes", "fstype", "label", "partition_table", "partitions": [{"name", "device", "fstype", "label", "size_bytes", "mountpoints", "used_bytes"}], "blockers": [...], "warnings": [...], "intent"}`. `blockers` lists why it can't be formatted now:
+- `POST /disks/removable/{name}/format/preview` — body `{"label": "Backup", "fstype": "exfat"}` (`name` is the whole disk, e.g. `sdb`; the label is 1-11 letters, digits, spaces, `_` or `-`, starting with a letter or digit; blank means `USB`; `exfat` is the only format). Returns `{"name", "device", "model", "serial", "size_bytes", "fstype", "label", "partition_table", "partitions": [{"name", "device", "fstype", "label", "size_bytes", "mountpoints", "used_bytes"}], "arrays": [{"name", "device", "array_name", "members"}], "blockers": [...], "warnings": [...], "intent"}`. `blockers` lists why it can't be formatted now:
   - not a USB/removable disk;
   - mounted by the system outside `NAS_REMOVABLE_MOUNT_DIR`;
-  - part of an active RAID/LVM/encrypted volume, or used as swap;
+  - part of an active LVM/encrypted volume, or used as swap;
+  - holding an active RAID array that also uses another disk, or that is mounted, used as swap, listed in `/etc/fstab` or has LVM/encryption on top;
   - listed in `/etc/fstab`;
   - `mkfs.exfat` missing;
   - a Files-page copy to or from it still running.
 
-  Stale RAID members from another NAS are **not** blockers: they are erased.
+  Stale RAID members from another NAS are **not** blockers: they are erased. Neither are RAID arrays the system started from this disk alone (udev assembles them on plug-in): they are listed in `arrays`, named in a warning, and stopped (`mdadm --stop`, then `--zero-superblock` on their members) before the disk is wiped. The `disk.formatted` audit entry lists them in `stopped_arrays`.
 - `POST /disks/removable/{name}/format` — body adds `"confirm": true`, `"confirm_name": "<name>"` (the disk name typed by the user) and the preview's `intent`. The checks are repeated. A blocker gives 409; a wrong name or a stale intent gives 400. The helper re-checks too, and refuses if the disk's serial or size no longer match the preview (a different drive on the same name).
 
   NAS-managed mounts of the disk are unmounted first, then `wipefs`, `sfdisk` and `mkfs.exfat` run, and the new volume is auto-mounted. Returns `{"ok": true, "message": "Formatted /dev/sdb as exFAT (Backup); it is ready at /media/nas-manager/Backup", "details": {"partition", "uuid", "mountpoint", ...}}`. Audited as `disk.formatted` (with model, serial and what was erased), or `disk.action_failed`.

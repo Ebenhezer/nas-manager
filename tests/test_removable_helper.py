@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -175,13 +176,28 @@ class FakeSystem:
         self.fail_mount = False
         self.busy = False
         self.stdin: dict[str, str] = {}
+        # mdadm: /sys/block stand-in, failures to inject.
+        self.sysfs: Path | None = None
+        self.stop_fails = False
+        self.zero_failures = 0
         mounts.write_text("proc /proc proc rw 0 0\n")
 
     def __call__(self, argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         self.calls.append(list(argv))
         if kwargs.get("input") is not None:
             self.stdin[argv[0]] = str(kwargs["input"])
-        if argv[0] in {"wipefs", "sfdisk", "mkfs.exfat"}:
+        if argv[0] in {"wipefs", "sfdisk", "mkfs.exfat", "udevadm"}:
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        if argv[:2] == ["mdadm", "--stop"]:
+            if self.stop_fails:
+                return subprocess.CompletedProcess(argv, 1, stdout="", stderr="Device busy")
+            if self.sysfs is not None:
+                shutil.rmtree(self.sysfs / Path(argv[2]).name, ignore_errors=True)
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        if argv[:2] == ["mdadm", "--zero-superblock"]:
+            if self.zero_failures:
+                self.zero_failures -= 1
+                return subprocess.CompletedProcess(argv, 1, stdout="", stderr="busy")
             return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
         if argv[0] == "umount" and self.busy:
             return subprocess.CompletedProcess(argv, 32, stdout="", stderr="target is busy")
@@ -513,6 +529,9 @@ def facts(*disks: dict[str, Any], name: str = "sdb", **kwargs: Any) -> dict[str,
         "probe": lambda device: {},
         "holders": lambda disk, part=None: [],
         "swaps": set(),
+        "slaves": lambda md: [],
+        "md_holders": lambda md: [],
+        "mdadm": lambda: True,
     }
     options.update(kwargs)
     return removable.disk_facts(lsblk(*disks), name, **options)
@@ -525,6 +544,77 @@ def test_a_disk_from_another_nas_can_be_formatted() -> None:
     assert found["partition_table"] == "dos"
     assert [p["device"] for p in found["partitions"]] == ["/dev/sdb2", "/dev/sdb3", "/dev/sdb4"]
     assert {p["fstype"] for p in found["partitions"]} == {"linux_raid_member"}
+
+
+ASUSTOR_ARRAYS = {"md126": "sdb2", "md125": "sdb3", "md127": "sdb4"}
+
+
+def assembled_asustor_disk(**node: Any) -> dict[str, Any]:
+    """The ASUSTOR disk after udev started its arrays: each member holds an md node."""
+    found = asustor_disk()
+    for child in found["children"]:
+        md = next(md for md, member in ASUSTOR_ARRAYS.items() if member == child["name"])
+        child["children"] = [
+            {"name": md, "type": "raid1", "fstype": None, "mountpoint": None, **node}
+        ]
+    return found
+
+
+def array_holders(disk: str, part: str | None = None) -> list[str]:
+    return [md for md, member in ASUSTOR_ARRAYS.items() if member == part]
+
+
+def array_slaves(md: str) -> list[str]:
+    return [ASUSTOR_ARRAYS[md]]
+
+
+def test_arrays_started_from_the_disk_alone_are_stopped_not_blockers() -> None:
+    found = facts(assembled_asustor_disk(), holders=array_holders, slaves=array_slaves)
+    assert found["blockers"] == []
+    assert found["arrays"] == [
+        {
+            "name": "md125",
+            "device": "/dev/md125",
+            "members": ["/dev/sdb3"],
+            "array_name": "STORAGE:126",
+        },
+        {
+            "name": "md126",
+            "device": "/dev/md126",
+            "members": ["/dev/sdb2"],
+            "array_name": "AS1002T-22CB:0",
+        },
+        {
+            "name": "md127",
+            "device": "/dev/md127",
+            "members": ["/dev/sdb4"],
+            "array_name": "AS1002T-22CB:1",
+        },
+    ]
+    assert facts(asustor_disk())["arrays"] == []
+
+
+def test_arrays_that_are_used_or_span_other_disks_block_formatting() -> None:
+    def blockers(found: dict[str, Any] | None = None, **kwargs: Any) -> str:
+        options: dict[str, Any] = {"holders": array_holders, "slaves": array_slaves}
+        options.update(kwargs)
+        result = facts(found or assembled_asustor_disk(), **options)
+        return " | ".join(result["blockers"])
+
+    spanning = blockers(
+        slaves=lambda md: [ASUSTOR_ARRAYS[md], "sdc4"] if md == "md127" else array_slaves(md)
+    )
+    assert "/dev/md127 also uses /dev/sdc4 on another disk" in spanning
+    mounted = blockers(assembled_asustor_disk(mountpoints=["/mnt/old"]))
+    assert "/dev/md127 on /dev/sdb is mounted at /mnt/old" in mounted
+    in_mounts = [MountEntry("/dev/md127", "/srv/old", "ext4", ("rw",))]
+    assert "mounted at /srv/old" in blockers(mounts=in_mounts)
+    assert "/dev/md125 on /dev/sdb is in use as swap" in blockers(swaps={"/dev/md125"})
+    fstab = [removable.FstabEntry("/dev/md127", "/srv/old", "ext4", 7)]
+    assert "/dev/md127 is listed in /etc/fstab (line 7" in blockers(fstab=fstab)
+    lvm = blockers(md_holders=lambda md: ["dm-3"] if md == "md127" else [])
+    assert "/dev/md127 is in use by dm-3" in lvm
+    assert "mdadm is not installed" in blockers(mdadm=lambda: False)
 
 
 def test_a_stick_without_a_partition_table_is_its_own_volume() -> None:
@@ -546,10 +636,10 @@ def test_format_blockers() -> None:
     fstab = [removable.FstabEntry("UUID=AB12-CD34", "/mnt/usb", "vfat", 3)]
     text = blockers(disk("sdb", children=[part("sdb1")]), fstab=fstab)
     assert "/etc/fstab (line 3: UUID=AB12-CD34 /mnt/usb)" in text
-    assembled = blockers(
-        asustor_disk(), holders=lambda disk, part=None: ["md127"] if part == "sdb4" else []
+    encrypted = blockers(
+        asustor_disk(), holders=lambda disk, part=None: ["dm-0"] if part == "sdb4" else []
     )
-    assert "/dev/sdb4 is in use by md127" in assembled
+    assert "/dev/sdb4 is in use by dm-0" in encrypted
     swap = blockers(disk("sdb", children=[part("sdb1", "swap")]), swaps={"/dev/sdb1"})
     assert "in use as swap" in swap
     with pytest.raises(operations.ValidationError):
@@ -655,6 +745,71 @@ def test_format_unmounts_the_nas_mount_first_and_stops_when_busy(
     _format(settings, system, size_bytes=8_000_000_000)
     umount = system.calls.index(["umount", target])
     assert umount < system.calls.index(["wipefs", "-a", "/dev/sdb1"])
+
+
+@pytest.fixture
+def assembled(system: FakeSystem, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A fake /sys/block where udev has started the ASUSTOR disk's arrays."""
+    sysfs = tmp_path / "sys-block"
+    for md, member in ASUSTOR_ARRAYS.items():
+        (sysfs / md / "slaves").mkdir(parents=True)
+        (sysfs / md / "slaves" / member).touch()
+        (sysfs / "sdb" / member / "holders").mkdir(parents=True)
+        (sysfs / "sdb" / member / "holders" / md).touch()
+    monkeypatch.setattr(removable, "SYS_BLOCK", sysfs)
+    monkeypatch.setattr(removable, "has_mdadm", lambda: True)
+    system.sysfs = sysfs
+    system.listing = lsblk(assembled_asustor_disk())
+    return sysfs
+
+
+def test_format_stops_the_arrays_from_another_nas_first(
+    settings: Settings, system: FakeSystem, formatting: Path, assembled: Path
+) -> None:
+    result = _format(settings, system)
+    assert result["stopped_arrays"] == ["/dev/md125", "/dev/md126", "/dev/md127"]
+    work = [c for c in system.calls if c[0] in {"mdadm", "udevadm", "wipefs", "sfdisk"}]
+    assert work[:9] == [
+        ["mdadm", "--stop", "/dev/md125"],
+        ["mdadm", "--stop", "/dev/md126"],
+        ["mdadm", "--stop", "/dev/md127"],
+        ["udevadm", "settle", "--timeout=10"],
+        ["mdadm", "--zero-superblock", "--force", "/dev/sdb3"],
+        ["mdadm", "--zero-superblock", "--force", "/dev/sdb2"],
+        ["mdadm", "--zero-superblock", "--force", "/dev/sdb4"],
+        ["wipefs", "-a", "/dev/sdb2"],
+        ["wipefs", "-a", "/dev/sdb3"],
+    ]
+    events = removable.drain_events()
+    assert [e["action"] for e in events] == ["stopped_array"] * 3 + ["formatted"]
+    assert events[2]["name"] == "AS1002T-22CB:1"
+
+
+def test_format_retries_when_udev_restarts_an_array(
+    settings: Settings, system: FakeSystem, formatting: Path, assembled: Path
+) -> None:
+    system.zero_failures = 1
+    _format(settings, system)
+    assert system.calls.count(["udevadm", "settle", "--timeout=10"]) == 2
+    assert [e["action"] for e in removable.drain_events()].count("stopped_array") == 3
+
+
+def test_format_gives_up_when_the_arrays_keep_coming_back(
+    settings: Settings, system: FakeSystem, formatting: Path, assembled: Path
+) -> None:
+    system.zero_failures = 100
+    with pytest.raises(operations.OperationFailedError, match="keeps restarting"):
+        _format(settings, system)
+    assert not [c for c in system.calls if c[0] in {"wipefs", "sfdisk", "mkfs.exfat"}]
+
+
+def test_format_stops_when_an_array_is_busy(
+    settings: Settings, system: FakeSystem, formatting: Path, assembled: Path
+) -> None:
+    system.stop_fails = True
+    with pytest.raises(operations.OperationFailedError, match="could not be stopped"):
+        _format(settings, system)
+    assert not [c for c in system.calls if c[0] in {"wipefs", "sfdisk", "mkfs.exfat"}]
 
 
 def test_format_op_validates_label_and_intent(settings: Settings) -> None:

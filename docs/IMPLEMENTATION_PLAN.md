@@ -827,10 +827,15 @@ Delivered:
 Design decisions:
 
 - exFAT only (user decision): it reads and writes on every desktop OS and has no 4 GB limit.
-- Stale RAID superblocks from another NAS are erased, not blockers; an *assembled* array is a blocker.
+- Stale RAID superblocks from another NAS are erased, not blockers; an assembled array is stopped first when it uses only this disk (see the follow-up below).
 - A disk in `/etc/fstab` is refused rather than formatted, because the new UUID would leave a dangling fstab line that can stop the NAS booting.
 
 Known limitations:
 
 - Formatting runs synchronously inside one request (helper timeout 900 s). exFAT creation is quick even on large disks.
 - Not run against a real device here; all tests use fakes.
+
+Follow-up: running arrays from another NAS
+
+- On the real NAS the ASUSTOR disk was refused because udev had assembled its arrays (md125–md127) on plug-in. `disk_facts` now treats an md holder whose members are all on this disk, and which is not mounted, swap, in fstab or under LVM/dm, as an array to stop (`arrays`) instead of a blocker. `format_disk` runs `mdadm --stop`, `udevadm settle` and `mdadm --zero-superblock --force` on the members before wiping, retrying up to 3 times in case udev re-assembles an array in between.
+- The preview lists the arrays in a warning; the audit entry records `stopped_arrays`. Arrays spanning another disk, and dm/LVM holders, remain blockers. The missing-exFAT message now gives the apt command.

@@ -199,6 +199,15 @@ class FormatPartition(BaseModel):
     used_bytes: int | None = None
 
 
+class FormatArray(BaseModel):
+    """An md array assembled from this disk alone; formatting stops it first."""
+
+    name: str
+    device: str
+    array_name: str | None = None
+    members: list[str] = []
+
+
 class FormatPreview(BaseModel):
     action: str = "removable.format"
     name: str
@@ -210,6 +219,7 @@ class FormatPreview(BaseModel):
     label: str
     partition_table: str
     partitions: list[FormatPartition] = []
+    arrays: list[FormatArray] = []
     # Reasons the disk can't be formatted; formatting is refused while any remain.
     blockers: list[str] = []
     warnings: list[str] = []

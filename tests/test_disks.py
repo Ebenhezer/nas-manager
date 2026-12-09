@@ -371,6 +371,7 @@ def fake_helper(monkeypatch: pytest.MonkeyPatch) -> None:
                 "uuid": "1A2B-3C4D",
                 "partition_table": "dos",
                 "mountpoint": f"/media/nas-manager/{params['label']}",
+                "stopped_arrays": [a["device"] for a in USB_DISK_FACTS.get("arrays") or []],
             }
         raise AssertionError(f"fake_helper got unexpected op {op!r}")
 
@@ -797,6 +798,45 @@ def test_format_preview_then_confirm_erases_and_is_audited(
         ).scalar_one()
     assert row.target_id == "/dev/sdb"
     assert "WD-123456" in str(row.details)
+
+
+def test_format_preview_lists_the_raid_arrays_it_will_stop(
+    disks_app: FastAPI,
+    disks_client: TestClient,
+    csrf_header: dict[str, str],
+    fake_helper: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    arrays = [
+        {
+            "name": "md127",
+            "device": "/dev/md127",
+            "members": ["/dev/sdb4"],
+            "array_name": "AS1002T:4",
+        },
+        {"name": "md126", "device": "/dev/md126", "members": ["/dev/sdb2"], "array_name": None},
+    ]
+    monkeypatch.setitem(USB_DISK_FACTS, "arrays", arrays)
+    body = disks_client.post(
+        "/api/v1/disks/removable/sdb/format/preview", json={"label": "Backup"}, headers=csrf_header
+    ).json()
+    assert body["blockers"] == []
+    assert [a["device"] for a in body["arrays"]] == ["/dev/md127", "/dev/md126"]
+    assert any("stopped first" in w and "md127 (AS1002T:4), md126." in w for w in body["warnings"])
+    done = _format(
+        disks_client, csrf_header, confirm=True, confirm_name="sdb", intent=body["intent"]
+    )
+    assert done.status_code == 200, done.text
+
+    from sqlalchemy import select
+
+    from app.models import AuditEvent
+
+    with disks_app.state.db.session_factory() as session:
+        row = session.execute(
+            select(AuditEvent).where(AuditEvent.event == "disk.formatted")
+        ).scalar_one()
+    assert row.details["stopped_arrays"] == ["/dev/md127", "/dev/md126"]
 
 
 def test_format_is_refused_while_blocked_or_busy(

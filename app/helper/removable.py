@@ -600,6 +600,9 @@ _SFDISK_SCRIPTS = {
     "gpt": "label: gpt\n,,EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\n",  # Microsoft basic data
 }
 _PARTITION_WAIT_SECONDS = 10.0
+_MD_NAME = re.compile(r"md\d+")
+# udev may re-assemble an array right after it is stopped; try this often.
+_STOP_ATTEMPTS = 3
 _MKFS_TIMEOUT_SECONDS = 600
 
 
@@ -610,6 +613,26 @@ def holders_of(disk: str, part: str | None = None) -> list[str]:
         return sorted(entry.name for entry in path.iterdir())
     except OSError:
         return []
+
+
+def slaves_of(md: str) -> list[str]:
+    """The disks or partitions an md array is built from (kernel names)."""
+    try:
+        return sorted(entry.name for entry in (SYS_BLOCK / md / "slaves").iterdir())
+    except OSError:
+        return []
+
+
+def md_holders_of(md: str) -> list[str]:
+    """Kernel devices built on top of an md array (LVM, dm-crypt)."""
+    try:
+        return sorted(entry.name for entry in (SYS_BLOCK / md / "holders").iterdir())
+    except OSError:
+        return []
+
+
+def has_mdadm() -> bool:
+    return shutil.which("mdadm", path=SAFE_ENV["PATH"]) is not None
 
 
 def active_swaps(path: Path | None = None) -> set[str]:
@@ -649,11 +672,23 @@ def disk_facts(
     probe: Callable[[str], dict[str, str]] | None = None,
     holders: Callable[[str, str | None], list[str]] = holders_of,
     swaps: set[str] | None = None,
+    slaves: Callable[[str], list[str]] | None = None,
+    md_holders: Callable[[str], list[str]] | None = None,
+    mdadm: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Everything the Format dialog shows about one disk, and why it can't be
-    formatted (``blockers``). Only removable disks nothing else uses qualify."""
+    formatted (``blockers``). Only removable disks nothing else uses qualify.
+
+    md arrays assembled from this disk alone (a disk from another NAS that the
+    system's udev rules started on plug-in) are not blockers: they are listed
+    in ``arrays`` and stopped by :func:`format_disk`. Anything else on top of
+    the disk (LVM, dm-crypt, an array spanning other disks, a mounted array)
+    still blocks."""
     probe = probe or probe_filesystem
     swaps = active_swaps() if swaps is None else swaps
+    slaves = slaves or slaves_of
+    md_holders = md_holders or md_holders_of
+    mdadm = mdadm or has_mdadm
     device = validate_device_name(name)
     data = json.loads(lsblk_json)
     disk = next((node for node in data.get("blockdevices") or [] if node.get("name") == name), None)
@@ -670,6 +705,10 @@ def disk_facts(
     base_prefix = str(base).rstrip("/") + "/"
     managed: list[str] = []
     partitions: list[dict[str, Any]] = []
+    labels: dict[str, str | None] = {}
+    # md arrays found on top of this disk: md name -> member names, lsblk node.
+    md_members: dict[str, set[str]] = {}
+    md_nodes: dict[str, dict[str, Any]] = {}
     # The disk itself is checked too: it may be used whole (a RAID member, a
     # mount) or, without a partition table, carry the file system itself.
     for node in [disk, *parts]:
@@ -696,12 +735,20 @@ def disk_facts(
                 blockers.append(
                     f"{node_device} is mounted at {point} by the system; unmount it first"
                 )
-        children = {str(child.get("name")) for child in node.get("children") or []}
-        children -= {str(part.get("name")) for part in parts}
-        users = sorted(set(holders(name, None if node is disk else node_name)) | children)
-        if users:
+        labels[node_name] = label
+        children = {str(child.get("name")): child for child in node.get("children") or []}
+        for part_node in parts:
+            children.pop(str(part_node.get("name")), None)
+        users = set(holders(name, None if node is disk else node_name)) | set(children)
+        arrays_here = sorted(user for user in users if _MD_NAME.fullmatch(user))
+        for md in arrays_here:
+            md_members.setdefault(md, set()).add(node_name)
+            if md in children:
+                md_nodes.setdefault(md, children[md])
+        others = sorted(users - set(arrays_here))
+        if others:
             blockers.append(
-                f"{node_device} is in use by {', '.join(users)} (an active RAID, LVM or"
+                f"{node_device} is in use by {', '.join(others)} (an active LVM or"
                 " encrypted volume); stop it first"
             )
         if node_device in swaps:
@@ -726,6 +773,57 @@ def disk_facts(
                 "mountpoints": sorted(points),
             }
         )
+    own = {name, *(str(part_node.get("name")) for part_node in parts)}
+    arrays: list[dict[str, Any]] = []
+    for md in sorted(md_members):
+        md_device = f"/dev/{md}"
+        members = sorted(set(slaves(md)) or md_members[md])
+        node = md_nodes.get(md) or {"name": md}
+        found: list[str] = []
+        foreign = [f"/dev/{member}" for member in members if member not in own]
+        if foreign:
+            found.append(
+                f"the RAID array {md_device} also uses {', '.join(foreign)} on another disk;"
+                " it can't be stopped from here"
+            )
+        points = set(_node_mountpoints(node))
+        points.update(entry.target for entry in mounts if entry.source == md_device)
+        for point in sorted(points):
+            found.append(
+                f"the RAID array {md_device} on {device} is mounted at {point}; unmount it first"
+            )
+        if md_device in swaps:
+            found.append(f"the RAID array {md_device} on {device} is in use as swap")
+        entry = fstab_match(node, fstab, mounts)
+        if entry is not None:
+            where = f"line {entry.line_no}: " if entry.line_no else ""
+            found.append(
+                f"the RAID array {md_device} is listed in /etc/fstab ({where}{entry.spec}"
+                f" {entry.target}); remove or comment out that line first"
+            )
+        above = sorted(
+            set(md_holders(md)) | {str(child.get("name")) for child in node.get("children") or []}
+        )
+        if above:
+            found.append(
+                f"the RAID array {md_device} is in use by {', '.join(above)} (LVM or"
+                " encryption); stop it first"
+            )
+        if found:
+            blockers.extend(found)
+            continue
+        arrays.append(
+            {
+                "name": md,
+                "device": md_device,
+                "members": [f"/dev/{member}" for member in members],
+                "array_name": next(
+                    (labels[member] for member in members if labels.get(member)), None
+                ),
+            }
+        )
+    if arrays and not mdadm():
+        blockers.append(f"mdadm is not installed, so the RAID arrays on {device} can't be stopped")
     size = int(disk.get("size") or 0)
     return {
         "name": name,
@@ -737,6 +835,7 @@ def disk_facts(
         "partition_table": partition_table_for(size),
         "partitions": partitions,
         "managed_mounts": sorted(set(managed)),
+        "arrays": arrays,
         "blockers": list(dict.fromkeys(blockers)),
     }
 
@@ -767,6 +866,56 @@ def _wait_for(device: str, seconds: float = _PARTITION_WAIT_SECONDS) -> None:
                 details={"device": device},
             )
         time.sleep(0.2)
+
+
+def _stop_arrays(device: str, arrays: list[dict[str, Any]], sink: list[dict[str, Any]]) -> None:
+    """Stop md arrays built from this disk alone and erase their superblocks.
+
+    Stopping an array can make udev assemble it again from the same members
+    (Ubuntu's ``64-md-raid-assembly.rules``); a member that is held again
+    can't have its superblock erased, so the whole step is retried a few
+    times. Once the superblocks are gone nothing re-assembles them.
+    """
+    if not arrays:
+        return
+    members = [member for array in arrays for member in array["members"]]
+    stopped: set[str] = set()
+    for _attempt in range(_STOP_ATTEMPTS):
+        for array in arrays:
+            if not (SYS_BLOCK / array["name"]).exists():
+                continue
+            result = _run(["mdadm", "--stop", array["device"]], timeout=60)
+            if result.returncode != 0:
+                output = (result.stderr or result.stdout or "").strip()
+                raise OperationFailedError(
+                    f"the RAID array {array['device']} on {device} could not be stopped"
+                    " (something is using it)",
+                    details={"device": array["device"], "output": output[-300:]},
+                )
+            if array["device"] not in stopped:
+                stopped.add(array["device"])
+                _record(
+                    sink,
+                    "stopped_array",
+                    device=device,
+                    array=array["device"],
+                    name=array.get("array_name"),
+                    members=array["members"],
+                )
+                logger.info("stopped %s on %s before formatting", array["device"], device)
+        _run(["udevadm", "settle", "--timeout=10"], timeout=30)
+        # --force: also succeeds on a member already erased by an earlier try.
+        results = [
+            _run(["mdadm", "--zero-superblock", "--force", member], timeout=60)
+            for member in members
+        ]
+        if all(result.returncode == 0 for result in results):
+            return
+    raise OperationFailedError(
+        f"the system keeps restarting the RAID arrays on {device}; unplug the drive,"
+        " plug it in again and retry",
+        details={"device": device, "arrays": [array["device"] for array in arrays]},
+    )
 
 
 def format_disk(
@@ -802,7 +951,7 @@ def format_disk(
             )
         if not format_tools()["exfat"]:
             raise OperationFailedError(
-                "mkfs.exfat is not installed on the NAS: install exfatprogs",
+                "mkfs.exfat is not installed on the NAS: run sudo apt install exfatprogs",
                 details={"command": "mkfs.exfat"},
             )
         for target in facts["managed_mounts"]:
@@ -816,6 +965,7 @@ def format_disk(
             with contextlib.suppress(OSError):
                 Path(target).rmdir()
             _record(sink, "unmounted", device=device, mountpoint=target, reason="format")
+        _stop_arrays(device, facts["arrays"], sink)
         for part in facts["partitions"]:
             if part["device"] != device:
                 _run_checked(["wipefs", "-a", part["device"]])
@@ -861,4 +1011,5 @@ def format_disk(
         "uuid": uuid,
         "partition_table": facts["partition_table"],
         "mountpoint": mountpoint,
+        "stopped_arrays": [array["device"] for array in facts["arrays"]],
     }

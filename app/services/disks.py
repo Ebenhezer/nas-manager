@@ -30,6 +30,7 @@ from app.helper.protocol import (
 from app.models import User
 from app.schemas.disks import (
     DiskPartition,
+    FormatArray,
     FormatPartition,
     FormatPreview,
     HelperStatus,
@@ -838,12 +839,30 @@ def _format_preview(
     mounts = list(facts.get("managed_mounts") or [])
     blockers = list(facts.get("blockers") or [])
     if not (facts.get("tools") or {}).get(fstype):
-        blockers.append("mkfs.exfat is not installed on the NAS: install exfatprogs")
+        blockers.append("mkfs.exfat is not installed on the NAS: run sudo apt install exfatprogs")
     blockers += _busy_reasons(db, mounts)
     size = int(facts.get("size_bytes") or 0)
     what = facts.get("model") or facts["device"]
     warnings = [f"Everything on {what} ({_size_text(size)}) will be erased. This can't be undone."]
-    if any(part.fstype == "linux_raid_member" for part in partitions):
+    arrays = [
+        FormatArray(
+            name=str(array["name"]),
+            device=str(array["device"]),
+            array_name=array.get("array_name"),
+            members=[str(member) for member in array.get("members") or []],
+        )
+        for array in facts.get("arrays") or []
+    ]
+    if arrays:
+        names = ", ".join(
+            f"{array.name} ({array.array_name})" if array.array_name else array.name
+            for array in arrays
+        )
+        warnings.append(
+            "The system started the RAID arrays on this disk (for example from another NAS);"
+            f" they will be stopped first and erased: {names}."
+        )
+    elif any(part.fstype == "linux_raid_member" for part in partitions):
         warnings.append(
             "The disk holds RAID data (for example from another NAS); it will be erased too."
         )
@@ -860,6 +879,7 @@ def _format_preview(
         label=label,
         partition_table=str(facts.get("partition_table") or "dos"),
         partitions=partitions,
+        arrays=arrays,
         blockers=blockers,
         warnings=warnings,
         intent=intent_digest("removable.format", _format_binding(facts, fstype, label)),
@@ -943,6 +963,7 @@ def format_disk(
                 {"device": part.device, "fstype": part.fstype, "label": part.label}
                 for part in preview.partitions
             ],
+            "stopped_arrays": result.get("stopped_arrays") or [],
         },
         **_audit_ctx(context),
         commit=False,
