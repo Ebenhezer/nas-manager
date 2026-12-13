@@ -23,7 +23,7 @@
   </li>
   {% if can('disks:format') %}
   <li class="nav-item" role="presentation">
-    <button class="nav-link text-danger disks-tab-danger" id="tab-format" data-bs-toggle="tab" data-bs-target="#pane-format" type="button" role="tab" aria-controls="pane-format" aria-selected="false" data-hash="format"><span aria-hidden="true">&#9888;</span> Format drives</button>
+    <button class="nav-link text-danger disks-tab-danger" id="tab-format" data-bs-toggle="tab" data-bs-target="#pane-format" type="button" role="tab" aria-controls="pane-format" aria-selected="false" data-hash="format">Format drives</button>
   </li>
   {% endif %}
 </ul>
@@ -114,15 +114,12 @@
   </div>
   {% if can('disks:format') %}
   <div class="tab-pane fade" id="pane-format" role="tabpanel" aria-labelledby="tab-format" tabindex="0">
-    <div class="alert alert-danger d-flex gap-3 align-items-start" role="alert">
-      <span class="fs-4 lh-1" aria-hidden="true">&#9888;</span>
-      <div>
-        <h2 class="h5 alert-heading mb-1">Danger zone</h2>
-        <p class="mb-1">Formatting <strong>erases everything</strong> on the drive. This cannot be undone.</p>
-        <p class="small mb-0">Only USB drives can be formatted here; they become one exFAT volume that Windows, macOS and Linux can read.
-          Each format shows what will be erased first and asks you to type the drive's name.
-          Internal disks are never formatted by NAS Manager.</p>
-      </div>
+    <div class="alert alert-danger" role="alert">
+      <h2 class="h5 alert-heading mb-1">Danger zone</h2>
+      <p class="mb-1">Formatting <strong>erases everything</strong> on the drive. This cannot be undone.</p>
+      <p class="small mb-0">Only USB drives can be formatted here; they become one exFAT volume that Windows, macOS and Linux can read.
+        Each format shows what will be erased first and asks you to type the drive's name.
+        Internal disks are never formatted by NAS Manager.</p>
     </div>
     <div id="format-notice" class="alert alert-success d-none" role="status"></div>
     <div class="card border-danger disks-danger-card">
