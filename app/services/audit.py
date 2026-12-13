@@ -253,6 +253,9 @@ CONFIG_ROLLED_BACK = "config.rolled_back"
 # Process lifecycle (Phase 13)
 SYSTEM_STARTED = "system.started"
 SYSTEM_STOPPED = "system.stopped"
+# Service restarts from the Monitoring page
+SERVICE_RESTART_REQUESTED = "system.service_restart_requested"
+SERVICE_RESTART_FAILED = "system.service_restart_failed"
 
 # Auditing and syslog (Phase 13)
 AUDIT_EXPORTED = "audit.exported"
