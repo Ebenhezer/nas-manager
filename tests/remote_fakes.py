@@ -17,6 +17,7 @@ from app.services.remote.base import (
     RawEntry,
     RemoteEntry,
     RemoteProvider,
+    WalkResult,
     join,
     parent_of,
 )
@@ -118,3 +119,41 @@ class BrokenProvider(LocalDirProvider):
 
     def upload(self, source: BinaryIO, path: str) -> None:
         raise RemoteError("connection reset")
+
+
+class VanishingProvider(LocalDirProvider):
+    """Downloads of ``vanish`` paths fail because the file was removed after
+    the scan; downloads of ``unreadable`` paths fail with the file still
+    listed; with ``dead_listing`` every listing after the scan fails too."""
+
+    def __init__(
+        self,
+        base: Path,
+        *,
+        vanish: set[str] | None = None,
+        unreadable: set[str] | None = None,
+        dead_listing: bool = False,
+    ) -> None:
+        super().__init__(base)
+        self.vanish = vanish or set()
+        self.unreadable = unreadable or set()
+        self.dead_listing = dead_listing
+        self.scanned = False
+
+    def walk(self, base: str) -> WalkResult:
+        result = super().walk(base)
+        self.scanned = True
+        return result
+
+    def _list(self, path: str) -> list[RawEntry]:
+        if self.dead_listing and self.scanned:
+            raise RemoteError("connection reset")
+        return super()._list(path)
+
+    def download(self, path: str, out: BinaryIO) -> None:
+        if path in self.vanish:
+            self._p(path).unlink()
+            raise RemoteError(f"Download failed: 550 {path}: No such file or directory")
+        if path in self.unreadable:
+            raise RemoteError(f"Download failed: 550 {path}: Permission denied")
+        super().download(path, out)

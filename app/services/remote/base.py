@@ -168,6 +168,17 @@ class RemoteProvider(ABC):
         entry = self.stat(path)
         return entry is not None and entry.is_dir
 
+    def is_gone(self, path: str) -> bool:
+        """Whether the file at ``path`` is known to be absent: its folder
+        lists fine and the name is not in it. A failed listing (e.g. a lost
+        connection) proves nothing and returns False."""
+        name = posixpath.basename(path)
+        try:
+            entries = self._list(parent_of(path))
+        except RemoteError:
+            return False
+        return all(raw.name != name for raw in entries)
+
     def test(self) -> str:
         """Connectivity check: list the base directory."""
         entries = self._list("")
