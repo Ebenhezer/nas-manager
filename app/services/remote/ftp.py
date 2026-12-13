@@ -196,7 +196,13 @@ def _int(value: str | None) -> int:
 
 
 def _quiet_close(ftp: ftplib.FTP) -> None:
+    """Say goodbye if possible, then close.
+
+    After a failed ``connect()`` ftplib has no socket (``sock is None``) and
+    ``quit()`` raises ``AttributeError`` from ``None.sendall``; letting that
+    escape would replace the real connection error with a meaningless one.
+    """
     try:
         ftp.quit()
-    except _ERRORS:
+    except (*_ERRORS, AttributeError):
         ftp.close()

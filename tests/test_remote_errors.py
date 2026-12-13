@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from app.core.errors import RemoteError
 from app.services import remotes
+from app.services.remote.ftp import FtpProvider, _quiet_close
 from app.services.remote.sftp import probe_host_key
 from app.services.remote.webdav import WebDavProvider
 
@@ -75,6 +76,29 @@ def test_unreachable_sftp_host_says_why() -> None:
         probe_host_key("127.0.0.1", port, timeout=2)
     assert caught.value.message.startswith(f"Cannot reach 127.0.0.1:{port}: ")
     assert "refused" in caught.value.message.lower()
+
+
+@pytest.mark.parametrize("tls", [False, True], ids=["ftp", "ftps"])
+def test_unreachable_ftp_host_says_why(tls: bool) -> None:
+    """A refused connection is reported as such, not as the AttributeError
+    ftplib raises when QUIT is sent without a socket."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]  # closed again before the connect
+    provider = FtpProvider(
+        {"host": "127.0.0.1", "port": port}, {"password": "x"}, timeout=2, tls=tls
+    )
+    with pytest.raises(RemoteError) as caught:
+        provider.connect()
+    assert caught.value.message.startswith(f"Cannot connect to 127.0.0.1:{port}: ")
+    assert "refused" in caught.value.message.lower()
+    assert "AttributeError" not in remotes.describe_failure(caught.value)
+
+
+def test_ftp_quiet_close_without_a_connection() -> None:
+    import ftplib
+
+    _quiet_close(ftplib.FTP())  # never connected: must not raise
 
 
 @pytest.mark.parametrize(
