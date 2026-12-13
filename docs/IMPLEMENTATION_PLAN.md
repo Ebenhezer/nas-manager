@@ -821,7 +821,7 @@ Delivered:
     6. reconciles, so the new volume mounts.
   - New ops: `removable.disk` (read-only) and `removable.format` (intent-bound). There are now 17 ops; `_run` can feed stdin.
 - **Permission** `disks:format` (migration 0020 grants it to admin only). The routes are `POST /disks/removable/{name}/format/preview` and `…/format`, which need `confirm: true`, the typed disk name and the intent. The web side also refuses while a Files-page copy uses the drive, and warns about sync jobs bound to it. Audited as `disk.formatted`.
-- **Disks page**: the USB card groups volumes per disk. Admins get **Format…**, which opens a dialog with the label, the facts, what will be erased, blockers and warnings, a type-the-name confirmation, and a busy state that can't be dismissed mid-format.
+- **Disks page**: the USB card groups volumes per disk. Admins get **Format…** (since moved to the page's last tab, **⚠ Format drives**, behind a red *Danger zone* alert; the page is now tabbed: USB drives (default, information only), Physical disks, Mounted volumes, RAID arrays, and the selected tab is kept in the URL hash), which opens a dialog with the label, the facts, what will be erased, blockers and warnings, a type-the-name confirmation, and a busy state that can't be dismissed mid-format.
 - The reason shown for RAID members now explains the options (format to reuse, or assemble with mdadm to read).
 
 Design decisions:

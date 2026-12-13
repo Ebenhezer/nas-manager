@@ -569,15 +569,20 @@ Audited: `media.transcode_requested`; failed transcodes write `media.transcode_f
 
 ## System monitoring (Phase 10, `system:read`)
 
-- `GET /monitoring/overview` returns `{"enabled", "summary": <same shape as /system/summary>, "checks": [check…], "alerts": <alert summary>}`. The summary covers the data dir and every managed file root.
+- `GET /monitoring/overview` returns `{"enabled", "summary": <same shape as /system/summary>, "checks": [check…], "alerts": <alert summary>, "restartable_units": [unit…]}`. `restartable_units` lists the NAS Manager units the restart endpoint below accepts; it is empty when the helper is disabled. The summary covers the data dir and every managed file root.
 - `GET /monitoring/history?range=1h|6h|24h|7d` returns `{"range", "bucket_seconds", "sample_seconds", "points": [{"at", "cpu_percent", "cpu_percent_max", "memory_percent", "swap_percent", "load_per_core", "net_sent_bps", "net_recv_bps", "disks": {"<path>": percent}}]}`.
   - Buckets are 1/2/5/30 minutes.
   - Network rates are `null` for the first sample and across counter resets (reboots).
   - Any other range returns 422.
 - `GET /monitoring/processes?sort=cpu|memory&limit=1-500` returns `[{"pid", "name", "username", "status", "cpu_percent", "memory_percent", "memory_rss", "started_at"}]`. `limit` defaults to `NAS_MONITOR_PROCESS_LIMIT`. **Command lines are never returned.**
-- `GET /monitoring/services` returns the worker's latest `systemctl show` snapshot: `[{"unit", "status": ok|warning|critical|unknown, "summary", "description", "load_state", "active_state", "sub_state", "unit_file_state", "active_since", "checked_at"}]`.
+- `GET /monitoring/services` returns the worker's latest `systemctl show` snapshot: `[{"unit", "status": ok|warning|critical|unknown, "summary", "description", "load_state", "active_state", "sub_state", "unit_file_state", "active_since", "checked_at", "restartable"}]`.
   - `unknown` means not installed, systemctl unavailable, or no D-Bus.
   - `critical` means `failed` or `inactive`.
+- `POST /monitoring/services/{unit}/restart` with `{"confirm": true}` queues `systemctl restart --no-block` for `nas-manager.service`, `nas-manager-worker.service` or `nas-manager-helper.service` through the privileged helper, and returns `{"ok", "message", "details": {"unit", "queued"}}`.
+  - Needs `system:write` from a signed-in session; API tokens get 403.
+  - Any other unit, or a missing `confirm`, returns 400. A helper that is disabled or not answering returns 503.
+  - Audited as `system.service_restart_requested` or `system.service_restart_failed`.
+  - The reply arrives before the unit stops, even for the web app itself. The service list shows the new state at the worker's next check (about a minute).
   - `warning` means activating or deactivating.
 - `GET /monitoring/raid` returns `{"available", "error", "arrays": [<Phase 5 RaidArray>]}`, read live from `/proc/mdstat`.
 - `GET /monitoring/checks?kind=service|raid|smart|helper` returns `[{"key", "kind", "target", "status", "summary", "details", "checked_at"}]`.

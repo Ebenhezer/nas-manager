@@ -131,6 +131,24 @@ def validate_format_label(label: str | None) -> str:
     return value
 
 
+# systemd units the helper may restart (Monitoring page "Restart"). A fixed
+# tuple, never configuration: the web process cannot widen it.
+RESTARTABLE_UNITS: tuple[str, ...] = (
+    "nas-manager.service",
+    "nas-manager-worker.service",
+    "nas-manager-helper.service",
+)
+
+
+def validate_restart_unit(unit: str) -> str:
+    value = str(unit or "")
+    if value not in RESTARTABLE_UNITS:
+        raise ValueError(
+            f"cannot restart {unit!r}; restartable units: {', '.join(RESTARTABLE_UNITS)}"
+        )
+    return value
+
+
 # --------------------------------------------------------------------------
 # Framing
 # --------------------------------------------------------------------------

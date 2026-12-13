@@ -1,4 +1,6 @@
-"""System monitoring API (Phase 10). Everything here needs ``system:read``.
+"""System monitoring API (Phase 10). Reading needs ``system:read``; restarting
+a NAS Manager unit needs ``system:write`` from a signed-in session (never an
+API token) and goes through the privileged helper.
 
 Live values (host summary, processes, RAID from ``/proc/mdstat``) are read on
 request because they are cheap and unprivileged; services and SMART come
@@ -13,10 +15,17 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
 
-from app.api.v1.deps import CurrentUser, require_permission
+from app.api.v1.deps import (
+    CurrentUser,
+    request_audit_context,
+    require_permission,
+    require_session_permission,
+)
 from app.core.config import Settings
 from app.db.dependencies import get_db
+from app.helper.protocol import RESTARTABLE_UNITS
 from app.models.monitoring import CHECK_KIND_SERVICE, MonitorCheck
+from app.schemas.disks import OperationResult
 from app.schemas.monitoring import (
     AlertCounts,
     AlertSummary,
@@ -25,10 +34,11 @@ from app.schemas.monitoring import (
     MonitoringOverview,
     ProcessInfo,
     RaidStatus,
+    ServiceRestartRequest,
     ServiceStatus,
     SyntheticAlert,
 )
-from app.services import remote_sync
+from app.services import remote_sync, service_control
 from app.services.monitoring import alerts, checks, processes, samples
 from app.services.monitoring.host import collect_system_summary
 
@@ -83,6 +93,7 @@ def overview(
         summary=collect_system_summary(samples.sample_paths(settings)),
         checks=[check_out(row) for row in checks.list_checks(db)],
         alerts=alert_summary(db, settings),
+        restartable_units=list(RESTARTABLE_UNITS) if settings.helper_enabled else [],
     )
 
 
@@ -109,9 +120,11 @@ def list_processes(
 
 @router.get("/services", response_model=list[ServiceStatus])
 def list_services(
+    request: Request,
     current: CurrentUser = Depends(require_permission("system:read")),
     db: Session = Depends(get_db),
 ) -> list[ServiceStatus]:
+    settings: Settings = request.app.state.settings
     return [
         ServiceStatus(
             unit=row.target,
@@ -124,9 +137,28 @@ def list_services(
             unit_file_state=row.details.get("unit_file_state"),
             active_since=row.details.get("active_since"),
             checked_at=row.checked_at,
+            restartable=service_control.is_restartable(settings, row.target),
         )
         for row in checks.list_checks(db, CHECK_KIND_SERVICE)
     ]
+
+
+@router.post("/services/{unit}/restart", response_model=OperationResult)
+def restart_service(
+    unit: str,
+    payload: ServiceRestartRequest,
+    request: Request,
+    current: CurrentUser = Depends(require_session_permission("system:write")),
+    db: Session = Depends(get_db),
+) -> OperationResult:
+    return service_control.restart_unit(
+        db,
+        request.app.state.settings,
+        unit=unit,
+        confirm=payload.confirm,
+        actor=current.user,
+        context=request_audit_context(request),
+    )
 
 
 @router.get("/raid", response_model=RaidStatus)

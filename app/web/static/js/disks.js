@@ -341,47 +341,86 @@ function renderUsb(status, removable) {
     automount.append(badge("helper too old: re-run the installer and restart nas-manager-helper", "warning"));
   }
   const list = document.getElementById("usb-list");
-  const canFormat = list.dataset.canFormat === "true";
   list.replaceChildren();
-  const devices = removable ? removable.devices : [];
-  if (!devices.length) {
+  const disks = groupUsbDisks(removable ? removable.devices : []);
+  setTabCount("usb", removable ? disks.size : null);
+  if (!disks.size) list.append(emptyItem(removable ? "No USB drive is plugged in." : "USB drive details are not available."));
+  for (const [diskName, parts] of disks) {
     const item = document.createElement("li");
-    item.className = "text-body-secondary small";
-    item.textContent = removable ? "No USB drive is plugged in." : "USB drive details are not available.";
+    item.className = "mb-3 usb-disk";
+    if (diskKnown(parts) && disks.size > 1) item.append(diskTitle(diskName));
+    for (const device of parts) item.append(usbVolume(device));
     list.append(item);
   }
-  // One entry per physical disk, listing its partitions (volumes).
+  renderFormatList(removable, disks);
+  const retry = document.getElementById("usb-retry");
+  if (retry) retry.classList.toggle("d-none", !(status.available && status.removable_automount));
+}
+
+// One entry per physical disk, listing its partitions (volumes).
+function groupUsbDisks(devices) {
   const disks = new Map();
   for (const device of devices) {
     const key = device.disk || device.name;
     if (!disks.has(key)) disks.set(key, []);
     disks.get(key).push(device);
   }
+  return disks;
+}
+
+function emptyItem(text) {
+  const item = document.createElement("li");
+  item.className = "text-body-secondary small";
+  item.textContent = text;
+  return item;
+}
+
+function diskTitle(diskName) {
+  const title = document.createElement("div");
+  title.className = "text-body-secondary small mb-1";
+  title.textContent = `Disk ${diskName}`;
+  return title;
+}
+
+// The "Format drives" (danger zone) tab: only rendered with disks:format.
+function renderFormatList(removable, disks) {
+  const list = document.getElementById("format-list");
+  if (!list) return;
+  list.replaceChildren();
+  if (!disks.size) {
+    list.append(emptyItem(removable ? "No USB drive is plugged in." : "USB drive details are not available."));
+    return;
+  }
   for (const [diskName, parts] of disks) {
     const item = document.createElement("li");
-    item.className = "mb-3 usb-disk";
-    if (diskKnown(parts) && (disks.size > 1 || canFormat)) {
-      const head = document.createElement("div");
-      head.className = "d-flex flex-wrap gap-2 align-items-center mb-1";
-      const title = document.createElement("span");
-      title.className = "text-body-secondary small";
-      title.textContent = `Disk ${diskName}`;
-      head.append(title);
-      if (canFormat) {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "btn btn-sm btn-outline-danger ms-auto";
-        button.textContent = "Format…";
-        button.addEventListener("click", () => openFormat(diskName, parts));
-        head.append(button);
-      }
-      item.append(head);
+    item.className = "usb-disk format-disk";
+    const head = document.createElement("div");
+    head.className = "d-flex flex-wrap gap-2 align-items-center mb-1";
+    const title = document.createElement("strong");
+    title.textContent = `Disk ${diskName}`;
+    head.append(title);
+    if (diskKnown(parts)) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn btn-sm btn-outline-danger ms-auto";
+      button.textContent = "Format…";
+      button.addEventListener("click", () => openFormat(diskName, parts));
+      head.append(button);
+    } else {
+      const wait = document.createElement("span");
+      wait.className = "small text-body-secondary ms-auto";
+      wait.textContent = "Details not available — try again shortly";
+      head.append(wait);
     }
+    item.append(head);
     for (const device of parts) item.append(usbVolume(device));
     list.append(item);
   }
-  const retry = document.getElementById("usb-retry");
-  if (retry) retry.classList.toggle("d-none", !(status.available && status.removable_automount));
+}
+
+function setTabCount(key, count) {
+  const el = document.getElementById(`count-${key}`);
+  if (el) el.textContent = count === null || count === undefined ? "" : String(count);
 }
 
 function diskKnown(parts) {
@@ -558,7 +597,7 @@ async function submitFormat(event) {
     });
     setFormatBusy(false);
     bootstrap.Modal.getOrCreateInstance(formatEl("format-modal")).hide();
-    const notice = document.getElementById("usb-notice");
+    const notice = document.getElementById("format-notice");
     notice.textContent = result.message;
     notice.classList.remove("d-none");
     await refresh();
@@ -610,10 +649,36 @@ async function refresh() {
     renderDisks(disks);
     renderVolumes(volumes);
     renderRaid(raid.arrays);
+    setTabCount("disks", disks.length);
+    setTabCount("volumes", volumes.length);
+    setTabCount("raid", raid.arrays.length);
   } catch (error) {
     showError(`Could not load storage data: ${error.message}`);
   }
 }
+
+// --------------------------------------------------------------------------
+// Tabs: the selected tab lives in the URL hash (#usb, #disks, #volumes,
+// #raid, #format), so reloads, polling and deep links keep it.
+// --------------------------------------------------------------------------
+
+function tabFor(hash) {
+  const key = (hash || "").replace(/^#/, "");
+  const button = key ? document.querySelector(`#disks-tabs [data-hash="${CSS.escape(key)}"]`) : null;
+  return button || document.getElementById("tab-usb");
+}
+
+function showTab(hash) {
+  bootstrap.Tab.getOrCreateInstance(tabFor(hash)).show();
+}
+
+for (const button of document.querySelectorAll("#disks-tabs [data-bs-toggle='tab']")) {
+  button.addEventListener("shown.bs.tab", () => {
+    history.replaceState(null, "", `#${button.dataset.hash}`);
+  });
+}
+window.addEventListener("hashchange", () => showTab(window.location.hash));
+showTab(window.location.hash);
 
 document.getElementById("mount-preview-btn")?.addEventListener("click", previewMount);
 document.getElementById("usb-retry")?.addEventListener("click", retryUsb);

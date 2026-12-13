@@ -1,4 +1,4 @@
-import { getJson } from "./api.js";
+import { apiFetch, getJson } from "./api.js";
 import { formatBytes, formatPercent } from "./format.js";
 
 const REFRESH_MS = 15000;
@@ -8,8 +8,19 @@ const workerBanner = document.getElementById("worker-banner");
 const rangeSelect = document.getElementById("history-range");
 const sortCpu = document.getElementById("sort-cpu");
 const sortMemory = document.getElementById("sort-memory");
+const noticeBanner = document.getElementById("notice-banner");
+const canRestart = document.getElementById("monitoring-root").dataset.canRestart === "true";
 
-const state = { sort: "cpu" };
+const state = { sort: "cpu", restartable: new Set() };
+
+const WEB_UNIT = "nas-manager.service";
+const RESTART_WARNINGS = {
+  "nas-manager.service": "The page disconnects for a few seconds and reloads when the server is back.",
+  "nas-manager-worker.service":
+    "Running sync, transfer and media jobs stop after the current file and resume afterwards. " +
+    "Stopping can take up to 5 minutes while a large file finishes.",
+  "nas-manager-helper.service": "Disk, USB and Samba actions are unavailable for a few seconds.",
+};
 
 const STATUS_KIND = { ok: "success", warning: "warning", critical: "danger", unknown: "secondary" };
 
@@ -20,6 +31,11 @@ function showError(message) {
 
 function hideError() {
   banner.classList.add("d-none");
+}
+
+function showNotice(message) {
+  noticeBanner.textContent = message;
+  noticeBanner.classList.toggle("d-none", !message);
 }
 
 function when(value) {
@@ -40,7 +56,7 @@ function emptyItem(text) {
   return li;
 }
 
-function checkItem(title, status, summary, checkedAt) {
+function checkItem(title, status, summary, checkedAt, action = null) {
   const li = document.createElement("li");
   li.className = "list-group-item d-flex flex-wrap justify-content-between align-items-center gap-2";
   const left = document.createElement("div");
@@ -57,7 +73,72 @@ function checkItem(title, status, summary, checkedAt) {
   time.textContent = checkedAt ? `checked ${when(checkedAt)}` : "";
   right.append(badge(status, STATUS_KIND[status] ?? "secondary"), time);
   li.append(left, right);
+  if (action) {
+    const actions = document.createElement("div");
+    actions.className = "w-100 text-end";
+    actions.append(action);
+    li.append(actions);
+  }
   return li;
+}
+
+// --------------------------------------------------------------------------
+// Restarting NAS Manager services
+// --------------------------------------------------------------------------
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function waitForServer() {
+  // Give systemd time to stop the old process, then poll until the new one answers.
+  await sleep(3000);
+  for (let attempt = 0; attempt < 45; attempt += 1) {
+    try {
+      const response = await fetch("/api/v1/health", { cache: "no-store" });
+      if (response.status < 502) return true;
+    } catch (_ignored) {
+      // still restarting
+    }
+    await sleep(2000);
+  }
+  return false;
+}
+
+async function restartUnit(unit, button) {
+  if (!window.confirm(`Restart ${unit}?\n\n${RESTART_WARNINGS[unit] ?? ""}`)) return;
+  button.disabled = true;
+  try {
+    const result = await apiFetch(`/api/v1/monitoring/services/${encodeURIComponent(unit)}/restart`, {
+      method: "POST",
+      body: { confirm: true },
+    });
+    hideError();
+    if (unit === WEB_UNIT) {
+      showNotice("Restarting the web application… this page reconnects by itself.");
+      if (await waitForServer()) {
+        window.location.reload();
+      } else {
+        showNotice("");
+        showError("The web application has not come back after 90 seconds. Check it with: systemctl status nas-manager");
+      }
+      return;
+    }
+    showNotice(`${result.message}. The status below updates at the next check (about once a minute).`);
+    setTimeout(refresh, 10000);
+  } catch (error) {
+    showError(`Restart failed: ${error.message}`);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function restartButton(unit) {
+  if (!canRestart || !state.restartable.has(unit)) return null;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "btn btn-sm btn-outline-secondary";
+  button.textContent = "Restart";
+  button.addEventListener("click", () => restartUnit(unit, button));
+  return button;
 }
 
 // --------------------------------------------------------------------------
@@ -184,7 +265,9 @@ function renderChecks(checks) {
   const smart = document.getElementById("smart-list");
   const byKind = (kind) => checks.filter((c) => c.kind === kind);
   services.replaceChildren(
-    ...byKind("service").map((c) => checkItem(c.target, c.status, c.summary, c.checked_at)),
+    ...byKind("service").map((c) =>
+      checkItem(c.target, c.status, c.summary, c.checked_at, restartButton(c.target)),
+    ),
   );
   if (!services.children.length) services.append(emptyItem("No service checks yet."));
   raid.replaceChildren(
@@ -237,6 +320,7 @@ async function refresh() {
       getJson(`/api/v1/monitoring/processes?sort=${state.sort}`),
     ]);
     hideError();
+    state.restartable = new Set(overview.restartable_units ?? []);
     renderAlertBadge(overview.alerts);
     renderChecks(overview.checks);
     renderHistory(history);

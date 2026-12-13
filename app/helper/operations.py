@@ -5,10 +5,10 @@ own ``argv`` from strictly validated parameters and run with ``shell=False``
 and a minimal environment; a client can never supply command lines, option
 flags (device names may not start with ``-``), paths outside ``/dev`` or the
 configured Samba config path, or filesystem types outside the allowlist.
-State-changing operations (mount/umount/scrub/samba apply) are additionally
-bound to a deterministic ``intent`` digest computed from the *validated*
-parameters, so a confirmation can never be replayed against different
-arguments.
+State-changing operations (mount/umount/scrub/samba apply/format/service
+restart) are additionally bound to a deterministic ``intent`` digest computed
+from the *validated* parameters, so a confirmation can never be replayed
+against different arguments.
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ from app.helper.protocol import (
     validate_fstype,
     validate_mount_options,
     validate_mountpoint,
+    validate_restart_unit,
 )
 
 logger = logging.getLogger(__name__)
@@ -504,6 +505,21 @@ def _op_removable_format(params: dict[str, Any], settings: Settings) -> dict[str
     return removable.format_disk(settings, name, label=label, serial=serial, size_bytes=size_bytes)
 
 
+def _op_service_restart(params: dict[str, Any], settings: Settings) -> dict[str, Any]:
+    """Queue a restart of one NAS Manager unit (``system:write``).
+
+    ``--no-block`` returns as soon as systemd has queued the job, so the reply
+    still reaches the caller when the unit being restarted is the web app or
+    this helper itself.
+    """
+    del settings
+    unit = validate_restart_unit(params.get("unit", ""))
+    _ensure_intent("service.restart", {"unit": unit}, str(params.get("intent", "")))
+    _run_checked(["systemctl", "restart", "--no-block", "--", unit])
+    logger.info("restart of %s queued", unit)
+    return {"unit": unit, "queued": True}
+
+
 OPERATIONS: dict[str, OperationHandler] = {
     "ping": _op_ping,
     "disk.list": _op_disk_list,
@@ -522,6 +538,7 @@ OPERATIONS: dict[str, OperationHandler] = {
     "removable.flush": _op_removable_flush,
     "removable.disk": _op_removable_disk,
     "removable.format": _op_removable_format,
+    "service.restart": _op_service_restart,
 }
 
 

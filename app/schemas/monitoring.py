@@ -33,6 +33,12 @@ class ServiceStatus(BaseModel):
     unit_file_state: str | None = None
     active_since: str | None = None
     checked_at: datetime | None = None
+    # True when an admin can restart this unit from the Monitoring page.
+    restartable: bool = False
+
+
+class ServiceRestartRequest(BaseModel):
+    confirm: bool = False
 
 
 class CheckOut(BaseModel):
@@ -98,3 +104,5 @@ class MonitoringOverview(BaseModel):
     summary: SystemSummary
     checks: list[CheckOut]
     alerts: AlertSummary
+    # systemd units an admin can restart from this page (needs the helper).
+    restartable_units: list[str] = []

@@ -902,6 +902,10 @@ def test_format_needs_the_disks_format_permission(
         assert page.status_code == 200
         assert 'id="format-modal"' not in page.text
         assert 'data-can-format="false"' in page.text
+        assert 'id="tab-format"' not in page.text
+        assert 'id="pane-format"' not in page.text
+        assert 'id="format-list"' not in page.text
+        assert 'id="tab-usb"' in page.text
     assert not [call for call in calls if call[0].startswith("removable.")]
 
 
@@ -932,3 +936,43 @@ def test_format_waits_for_running_copies(
     ).json()
     assert any("copy" in blocker for blocker in preview["blockers"])
     assert any("unmounted first" in warning for warning in preview["warnings"])
+
+
+def test_disks_page_is_tabbed_with_format_last(disks_client: TestClient) -> None:
+    """USB drives is the default tab and has no format button; formatting lives
+    on the last tab behind a danger-zone alert."""
+    import re
+
+    html = disks_client.get("/disks").text
+    tabs = re.findall(r'<button class="nav-link[^"]*" id="tab-([a-z]+)"', html)
+    assert tabs == ["usb", "disks", "volumes", "raid", "format"]
+    assert re.search(r'class="nav-link active" id="tab-usb"[^>]*aria-selected="true"', html)
+    assert 'class="tab-pane fade show active" id="pane-usb"' in html
+    assert 'data-can-format="true"' in html
+
+    usb_pane = html[html.index('id="pane-usb"') : html.index('id="pane-disks"')]
+    assert 'id="usb-list"' in usb_pane
+    assert "Format" not in usb_pane
+    for key, body in (("disks", "disks-body"), ("volumes", "volumes-body"), ("raid", "raid-body")):
+        assert f'id="pane-{key}"' in html and f'id="{body}"' in html
+
+    format_pane = html[html.index('id="pane-format"') : html.index('id="confirm-modal"')]
+    assert "alert-danger" in format_pane
+    assert "Danger zone" in format_pane
+    assert "cannot be undone" in format_pane
+    assert 'id="format-list"' in format_pane
+    assert "border-danger" in format_pane
+
+
+def test_disks_script_keeps_format_out_of_the_usb_tab() -> None:
+    """renderUsb draws information only; the Format… button is built by
+    renderFormatList for the danger-zone tab."""
+    from app.web.routes import STATIC_DIR
+
+    source = (STATIC_DIR / "js" / "disks.js").read_text()
+    start = source.index("function renderUsb(")
+    end = source.index("\nfunction ", start + 1)
+    assert "Format" not in source[start:end].replace("renderFormatList", "")
+    start = source.index("function renderFormatList(")
+    end = source.index("\nfunction ", start + 1)
+    assert "openFormat(" in source[start:end]

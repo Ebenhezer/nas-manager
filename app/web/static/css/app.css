@@ -1499,3 +1499,36 @@ body.mx-lightbox-open {
   gap: 0.25rem;
   font-weight: 500;
 }
+
+/* Disks page tabs; the last "Format drives" tab is the danger zone. */
+.disks-tabs .nav-link.disks-tab-danger,
+.disks-tabs .nav-link.disks-tab-danger.active {
+  color: var(--bs-danger) !important;
+  font-weight: 600;
+}
+
+.disks-tabs .nav-link.disks-tab-danger.active {
+  border-color: var(--bs-danger) var(--bs-danger) var(--bs-body-bg);
+}
+
+.disks-danger-card {
+  border-left-width: 0.35rem;
+}
+
+.format-disk + .format-disk {
+  border-top: 1px solid var(--bs-border-color);
+  padding-top: 0.75rem;
+  margin-top: 0.75rem;
+}
+
+@media (max-width: 575.98px) {
+  .disks-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  .disks-tabs .nav-link {
+    white-space: nowrap;
+  }
+}

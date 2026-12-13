@@ -139,6 +139,10 @@ ROUTE_EVENTS: dict[str, tuple[str, ...]] = {
     "PATCH /api/v1/alert-rules/{rule_id}": (A.ALERT_RULE_UPDATED,),
     "DELETE /api/v1/alert-rules/{rule_id}": (A.ALERT_RULE_DELETED,),
     "POST /api/v1/alert-channels": (A.ALERT_CHANNEL_CREATED,),
+    "POST /api/v1/monitoring/services/{unit}/restart": (
+        A.SERVICE_RESTART_REQUESTED,
+        A.SERVICE_RESTART_FAILED,
+    ),
     "PATCH /api/v1/alert-channels/{channel_id}": (A.ALERT_CHANNEL_UPDATED,),
     "DELETE /api/v1/alert-channels/{channel_id}": (A.ALERT_CHANNEL_DELETED,),
     "POST /api/v1/alert-channels/{channel_id}/test": (A.ALERT_CHANNEL_TESTED,),
