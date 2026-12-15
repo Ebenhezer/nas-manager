@@ -27,6 +27,8 @@ class FileEntry(BaseModel):
     can_manage: bool = False
     # May change its contents (False inside a folder shared view-only).
     can_edit: bool = True
+    # Files the page can preview (thumbnail and viewer); None otherwise.
+    kind: Literal["image", "video"] | None = None
 
 
 class FileListing(BaseModel):

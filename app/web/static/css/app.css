@@ -1209,7 +1209,9 @@ body.mx-lightbox-open {
 
   .mx-lb-interval,
   #mx-lb-zoom-in,
-  #mx-lb-zoom-out {
+  #mx-lb-zoom-out,
+  #fxv-zoom-in,
+  #fxv-zoom-out {
     display: none;
   }
 }
@@ -1323,6 +1325,36 @@ body.mx-lightbox-open {
 
 .fx-file-icon {
   color: var(--bs-secondary-color);
+}
+
+/* Files views: icons and list reuse the gallery's view styles */
+.fx-items .mx-thumb-file {
+  background: none;
+}
+
+.mx-items-grid .mx-thumb-file .fx-file-icon {
+  width: 55%;
+  height: 55%;
+}
+
+.fx-items .mx-entry.is-drop-target {
+  background-color: var(--bs-primary-bg-subtle);
+}
+
+.mx-items-grid .fx-tile-name {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.fx-items .mx-badges .fx-access {
+  margin-left: 0 !important;
+}
+
+.mx-items-list .fx-name .badge {
+  flex-shrink: 0;
 }
 
 .fx-transfers {

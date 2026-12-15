@@ -34,7 +34,7 @@ from app.models.file_change import (
     CHANGE_RENAMED,
 )
 from app.schemas.files import FileEntry
-from app.services import audit, sync
+from app.services import audit, file_thumbnails, sync
 
 if TYPE_CHECKING:
     from app.services.folder_access import GrantSpec, Scope
@@ -184,6 +184,7 @@ def _entry_for(path: Path, root: Path) -> FileEntry:
         size=st.st_size,
         modified=datetime.fromtimestamp(st.st_mtime, tz=UTC),
         mode=stat.filemode(st.st_mode),
+        kind=file_thumbnails.preview_kind(path.name) if stat.S_ISREG(st.st_mode) else None,
     )
 
 
@@ -235,8 +236,7 @@ def list_dir(
     return str(root), rel_path, entries
 
 
-def download_path(
-    session: Session,
+def readable_file(
     settings: Settings,
     *,
     root_str: str,
@@ -244,10 +244,10 @@ def download_path(
     public_root: Path | None = None,
     shared_root: Path | None = None,
     rel_path: str,
-    actor: User,
-    context: dict[str, str | None] | None = None,
     scope: Scope | None = None,
-) -> Path:
+) -> tuple[Path, Path]:
+    """``(root, file)`` for a regular file the caller may read (not audited;
+    downloads go through ``download_path``)."""
     root = resolve_location(
         settings,
         root_str,
@@ -260,6 +260,42 @@ def download_path(
         scope.require_read(target)
     if not target.is_file():
         raise NotFoundError("File not found", details={"path": rel_path})
+    return root, target
+
+
+def download_path(
+    session: Session,
+    settings: Settings,
+    *,
+    root_str: str,
+    allow_removable: bool = False,
+    public_root: Path | None = None,
+    shared_root: Path | None = None,
+    rel_path: str,
+    actor: User,
+    context: dict[str, str | None] | None = None,
+    scope: Scope | None = None,
+    inline: bool = False,
+    record: bool = True,
+) -> Path:
+    root, target = readable_file(
+        settings,
+        root_str=root_str,
+        allow_removable=allow_removable,
+        public_root=public_root,
+        shared_root=shared_root,
+        rel_path=rel_path,
+        scope=scope,
+    )
+    details: dict[str, object] = {
+        "root": str(root),
+        "path": rel_path,
+        "size": target.stat().st_size,
+    }
+    if inline:
+        details["inline"] = True
+    if not record:
+        return target
     audit.record_audit_event(
         session,
         event=audit.FILE_DOWNLOADED,
@@ -267,7 +303,7 @@ def download_path(
         actor=actor,
         target_type="file",
         target_id=rel_path,
-        details={"root": str(root), "path": rel_path, "size": target.stat().st_size},
+        details=details,
         **_audit_ctx(context),
         commit=False,
     )

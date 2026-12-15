@@ -31,6 +31,7 @@ from app.models.media import (
     SCAN_RUNNING,
     THUMB_PENDING,
 )
+from app.services import file_thumbnails
 from app.services.media import changes, indexer, libraries, thumbnails, transcode
 
 logger = logging.getLogger(__name__)
@@ -156,6 +157,7 @@ def prune(session: Session, settings: Settings) -> dict[str, int]:
         "cache_files": thumbnails.prune_orphans(session, settings),
         "transcode_files": transcode.prune_orphans(session, settings),
         "transcodes_evicted": transcode.enforce_cache_limit(session, settings),
+        "file_thumbnails": file_thumbnails.prune(settings),
     }
 
 

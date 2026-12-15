@@ -2,10 +2,12 @@
 // USB drives side by side, with Windows-style selection, copy / cut / paste,
 // drag & drop (files and whole folders) and background copy/move transfers
 // with progress (Phase 16). Folders can be private to their owner or shared
-// with chosen people and groups (Phase 22).
+// with chosen people and groups (Phase 22). Folders show as icons, a list or
+// details, with thumbnails, and photos and videos open in a viewer.
 
 import { apiFetch, getCsrfToken } from "./api.js";
 import { formatBytes } from "./format.js";
+import { isViewerOpen, openViewer } from "./files_viewer.js";
 import { confirmDialog, promptDialog, showDialog } from "./gallery/dialogs.js";
 import { hideMenu, onLongPress, showMenu } from "./gallery/menu.js";
 import { el, hideError, hydrateIcons, icon, plural, showError, showInfo, storageGet, storageSet } from "./gallery/util.js";
@@ -14,8 +16,19 @@ const API = "/api/v1/files";
 const DRAG_TYPE = "application/x-nas-files";
 const CLIPBOARD_KEY = "nas.files.clipboard";
 const LOCATION_KEY = "nas.files.location";
+const VIEW_KEY = "nas.files.view";
+// Windows Explorer's views, with the gallery's icons for them.
+const VIEWS = ["xl", "l", "m", "s", "list", "details"];
+const VIEW_LABELS = {
+  xl: ["gridXl", "Extra large icons"],
+  l: ["gridL", "Large icons"],
+  m: ["gridL", "Medium icons"],
+  s: ["gridS", "Small icons"],
+  list: ["list", "List"],
+  details: ["details", "Details"],
+};
 
-const body = document.getElementById("fx-body");
+const itemsBox = document.getElementById("fx-items");
 const content = document.getElementById("fx-content");
 const emptyBox = document.getElementById("fx-empty");
 const breadcrumb = document.getElementById("fx-breadcrumb");
@@ -38,6 +51,7 @@ const state = {
   canManage: false,
   access: null,
   shareTargets: null,
+  view: VIEWS.includes(storageGet(VIEW_KEY, "details")) ? storageGet(VIEW_KEY, "details") : "details",
 };
 
 // ---------------------------------------------------------------------------
@@ -114,6 +128,16 @@ function selectedEntries() {
 
 function downloadUrl(entry) {
   return `${API}/content?${new URLSearchParams({ root: state.root, path: entry.path })}`;
+}
+
+// The file shown in the browser (images and videos only; the viewer).
+function inlineUrl(entry) {
+  return `${API}/content?${new URLSearchParams({ root: state.root, path: entry.path, inline: "true" })}`;
+}
+
+// ``v`` changes when the file does, so the browser cache never shows an old picture.
+function thumbUrl(entry, size = "small") {
+  return `${API}/thumbnail?${new URLSearchParams({ root: state.root, path: entry.path, size, v: entry.modified || "" })}`;
 }
 
 async function attempt(work) {
@@ -294,35 +318,119 @@ function renderBreadcrumb() {
   breadcrumb.title = loc.root + (state.path ? `/${state.path}` : "");
 }
 
-function row(entry, index) {
-  const selected = state.selected.has(entry.path);
-  const check = el("input", { className: "form-check-input", attrs: { type: "checkbox", "aria-label": `Select ${entry.name}`, tabindex: "-1" } });
-  check.checked = selected;
-  const name = el(
-    "span",
-    { className: "fx-name" },
-    icon(entry.is_dir ? "folder" : "file", { size: 18, className: entry.is_dir ? "mx-folder-icon" : "fx-file-icon" }),
-    el("span", { className: "text-truncate", text: state.searching ? entry.path : entry.name }),
-  );
-  const badge = accessBadge(entry);
-  if (badge) name.append(badge);
+// The picture for an entry: a thumbnail for images and videos (the type icon
+// when there is none), else a folder or file icon.
+function entryThumb(entry, { size = "small", iconSize = 22 } = {}) {
+  const fallback = () =>
+    entry.is_dir
+      ? icon("folder", { size: iconSize, className: "mx-folder-icon" })
+      : icon(entry.kind === "video" ? "video" : entry.kind === "image" ? "image" : "file", { size: iconSize, className: "fx-file-icon" });
+  const box = el("span", { className: `mx-thumb${entry.is_dir ? " mx-thumb-folder" : entry.kind ? "" : " mx-thumb-file"}` });
+  if (!entry.kind) {
+    box.append(fallback());
+    return box;
+  }
+  const img = el("img", { attrs: { loading: "lazy", decoding: "async", alt: "", src: thumbUrl(entry, size), draggable: "false" } });
+  img.addEventListener("error", () => {
+    box.classList.add("mx-thumb-file");
+    img.replaceWith(fallback());
+  });
+  box.append(img);
+  return box;
+}
+
+function entryBadges(entry) {
+  const badges = [];
+  const access = accessBadge(entry);
+  if (access) badges.push(access);
   if (entry.protected) {
     // Phase 19: opens at /public only with its access code; managed in Settings.
-    name.append(el("span", { className: "badge text-bg-warning ms-2", text: "🔒 protected", attrs: { title: "Visitors need its access code. Manage it under Settings → Protected folders." } }));
+    badges.push(el("span", { className: "badge text-bg-warning ms-2", text: "🔒 protected", attrs: { title: "Visitors need its access code. Manage it under Settings → Protected folders." } }));
   }
-  const tr = el(
+  return badges;
+}
+
+function entryElement(entry, index) {
+  const selected = state.selected.has(entry.path);
+  const label = state.searching ? entry.path : entry.name;
+  const modified = fmtTime(entry.modified);
+  const size = entry.is_dir ? "" : formatBytes(entry.size);
+  const common = {
+    className: `mx-entry mx-item fx-row${selected ? " is-selected" : ""}`,
+    attrs: { tabindex: "-1", draggable: "true", "aria-selected": selected ? "true" : "false", "aria-label": label },
+    dataset: { index },
+  };
+  if (state.view === "details") {
+    const check = el("input", { className: "form-check-input", attrs: { type: "checkbox", "aria-label": `Select ${entry.name}`, tabindex: "-1" } });
+    check.checked = selected;
+    const thumb = entry.kind ? entryThumb(entry, { iconSize: 18 }) : icon(entry.is_dir ? "folder" : "file", { size: 18, className: entry.is_dir ? "mx-folder-icon" : "fx-file-icon" });
+    const name = el("span", { className: "fx-name" }, thumb, el("span", { className: "text-truncate", text: label }), ...entryBadges(entry));
+    return el("tr", common, el("td", { className: "fx-col-check" }, check), el("td", { className: "mx-col-name" }, name), el("td", { text: modified }), el("td", { className: "text-end", text: size }));
+  }
+  common.attrs.role = "option";
+  common.attrs.title = [label, modified, size].filter(Boolean).join("\n");
+  const check = el("span", { className: "mx-check", attrs: { "aria-hidden": "true" } }, icon("check", { size: 14 }));
+  const item = el("div", common, check);
+  if (state.view === "list") {
+    item.append(
+      entryThumb(entry),
+      el("span", { className: "mx-entry-name fx-name" }, el("span", { className: "text-truncate", text: label }), ...entryBadges(entry)),
+      el("span", { className: "mx-entry-meta text-truncate", text: modified }),
+      el("span", { className: "mx-entry-meta text-end", text: size }),
+    );
+    return item;
+  }
+  const big = state.view === "xl" || state.view === "l";
+  const thumb = entryThumb(entry, { size: state.view === "xl" ? "large" : "small", iconSize: big ? 64 : 40 });
+  const marks = el("span", { className: "mx-badges" });
+  if (entry.kind === "video") marks.append(el("span", { className: "mx-badge" }, icon("play", { size: 10, filled: true })));
+  if (entry.access) marks.append(el("span", { className: "mx-badge", attrs: { title: entry.access === "private" ? "Private" : "Shared with chosen people" } }, icon(entry.access === "private" ? "lock" : "users", { size: 11 })));
+  if (entry.protected) marks.append(el("span", { className: "mx-badge", attrs: { title: "Protected: visitors need its access code" } }, "🔒"));
+  thumb.append(marks);
+  item.append(thumb, el("span", { className: "mx-entry-name text-truncate", text: label }));
+  return item;
+}
+
+function detailsTable() {
+  const all = el("input", { className: "form-check-input", attrs: { type: "checkbox", id: "fx-select-all", "aria-label": "Select all" } });
+  const head = el(
     "tr",
-    {
-      className: `mx-entry fx-row${selected ? " is-selected" : ""}`,
-      attrs: { tabindex: "-1", draggable: "true", "aria-selected": selected ? "true" : "false" },
-      dataset: { index },
-    },
-    el("td", { className: "fx-col-check" }, check),
-    el("td", { className: "mx-col-name" }, name),
-    el("td", { text: fmtTime(entry.modified) }),
-    el("td", { className: "text-end", text: entry.is_dir ? "" : formatBytes(entry.size) }),
+    {},
+    el("th", { className: "fx-col-check", attrs: { scope: "col" } }, all),
+    el("th", { text: "Name", attrs: { scope: "col" } }),
+    el("th", { text: "Date modified", attrs: { scope: "col" } }),
+    el("th", { className: "text-end", text: "Size", attrs: { scope: "col" } }),
   );
-  return tr;
+  return el("table", { className: "table table-sm table-hover align-middle mb-0 mx-details fx-table", attrs: { "aria-label": "Folder contents" } }, el("thead", {}, head), el("tbody"));
+}
+
+function renderViewButtons() {
+  const group = document.getElementById("fx-view-buttons");
+  group.replaceChildren();
+  for (const view of VIEWS) {
+    const [iconName, label] = VIEW_LABELS[view];
+    const active = state.view === view;
+    group.append(
+      el(
+        "button",
+        {
+          className: `btn btn-outline-secondary mx-view-${view}${active ? " active" : ""}`,
+          attrs: { type: "button", title: label, "aria-label": label, "aria-pressed": active ? "true" : "false" },
+          dataset: { view },
+          on: { click: () => setView(view) },
+        },
+        icon(iconName, { size: view === "m" ? 13 : 16 }),
+      ),
+    );
+  }
+}
+
+function setView(view) {
+  if (!VIEWS.includes(view)) return;
+  state.view = view;
+  storageSet(VIEW_KEY, view);
+  renderViewButtons();
+  render();
 }
 
 // Nothing to open yet: a user who only gets shared folders (Phase 23)
@@ -336,26 +444,43 @@ function noLocationsText() {
 function render() {
   hideMenu();
   renderBreadcrumb();
-  body.replaceChildren(...state.entries.map(row));
+  const details = state.view === "details";
+  itemsBox.dataset.view = state.view;
+  itemsBox.className = `mx-items fx-items ${details ? "mx-items-table" : state.view === "list" ? "mx-items-list" : "mx-items-grid"}`;
+  itemsBox.setAttribute("role", details ? "presentation" : "listbox");
+  if (details) itemsBox.removeAttribute("aria-multiselectable");
+  else itemsBox.setAttribute("aria-multiselectable", "true");
+  const rows = state.entries.map(entryElement);
+  if (details) {
+    const table = detailsTable();
+    table.tBodies[0].append(...rows);
+    itemsBox.replaceChildren(table);
+  } else {
+    itemsBox.replaceChildren(...rows);
+  }
   emptyBox.classList.toggle("d-none", state.entries.length > 0);
   emptyBox.textContent = !state.root ? noLocationsText() : state.searching ? "No matches." : writable() ? "This folder is empty. Drop files here to upload them." : "This folder is empty.";
-  const first = body.querySelector(".fx-row");
+  const first = itemsBox.querySelector(".fx-row");
   if (first) first.tabIndex = 0;
   renderSelection();
 }
 
 function renderSelection() {
-  for (const tr of body.querySelectorAll(".fx-row")) {
+  for (const tr of itemsBox.querySelectorAll(".fx-row")) {
     const entry = state.entries[Number(tr.dataset.index)];
     const on = state.selected.has(entry.path);
     tr.classList.toggle("is-selected", on);
     tr.setAttribute("aria-selected", on ? "true" : "false");
-    tr.querySelector("input[type=checkbox]").checked = on;
+    const check = tr.querySelector("input[type=checkbox]");
+    if (check) check.checked = on;
   }
   const selected = selectedEntries();
-  const all = document.getElementById("fx-select-all");
-  all.checked = selected.length > 0 && selected.length === state.entries.length;
-  all.indeterminate = selected.length > 0 && selected.length < state.entries.length;
+  itemsBox.classList.toggle("has-selection", selected.length > 0);
+  const all = itemsBox.querySelector("#fx-select-all"); // only in Details
+  if (all) {
+    all.checked = selected.length > 0 && selected.length === state.entries.length;
+    all.indeterminate = selected.length > 0 && selected.length < state.entries.length;
+  }
   const canWrite = writable();
   const single = selected.length === 1 ? selected[0] : null;
   const toggle = (id, enabled) => {
@@ -418,7 +543,7 @@ function select(index, { toggle = false, range = false } = {}) {
 }
 
 function focusRow(tr) {
-  for (const other of body.querySelectorAll('.fx-row[tabindex="0"]')) other.tabIndex = -1;
+  for (const other of itemsBox.querySelectorAll('.fx-row[tabindex="0"]')) other.tabIndex = -1;
   tr.tabIndex = 0;
   tr.focus({ preventScroll: true });
   tr.scrollIntoView({ block: "nearest" });
@@ -426,21 +551,42 @@ function focusRow(tr) {
 
 function activate(entry) {
   if (entry.is_dir) openFolder(entry.path);
+  else if (entry.kind) preview(entry);
   else window.location.href = downloadUrl(entry);
+}
+
+// Open the viewer on ``entry``; it steps through the folder's photos and videos.
+function preview(entry) {
+  const media = state.entries.filter((item) => item.kind);
+  const start = media.indexOf(entry);
+  if (start < 0) return;
+  openViewer(media, start, {
+    thumbUrl,
+    contentUrl: inlineUrl,
+    downloadUrl,
+    onClose: (shown) => {
+      const index = state.entries.indexOf(shown);
+      const node = itemsBox.querySelector(`.fx-row[data-index="${index}"]`);
+      if (!node) return null;
+      select(index);
+      focusRow(node);
+      return node;
+    },
+  });
 }
 
 let lastPointer = "mouse";
 
-body.addEventListener("pointerdown", (event) => {
+itemsBox.addEventListener("pointerdown", (event) => {
   lastPointer = event.pointerType;
 });
 
-body.addEventListener("click", (event) => {
+itemsBox.addEventListener("click", (event) => {
   const tr = event.target.closest(".fx-row");
   if (!tr) return;
   const index = Number(tr.dataset.index);
   focusRow(tr);
-  const onCheck = Boolean(event.target.closest("input[type=checkbox]"));
+  const onCheck = Boolean(event.target.closest("input[type=checkbox], .mx-check"));
   if (lastPointer !== "mouse" && !onCheck && !state.selected.size) {
     activate(state.entries[index]);
     return;
@@ -448,9 +594,9 @@ body.addEventListener("click", (event) => {
   select(index, { toggle: onCheck || event.ctrlKey || event.metaKey || (lastPointer !== "mouse" && state.selected.size > 0), range: event.shiftKey });
 });
 
-body.addEventListener("dblclick", (event) => {
+itemsBox.addEventListener("dblclick", (event) => {
   const tr = event.target.closest(".fx-row");
-  if (tr && !event.target.closest("input")) activate(state.entries[Number(tr.dataset.index)]);
+  if (tr && !event.target.closest("input, .mx-check")) activate(state.entries[Number(tr.dataset.index)]);
 });
 
 content.addEventListener("click", (event) => {
@@ -460,18 +606,36 @@ content.addEventListener("click", (event) => {
   }
 });
 
-document.getElementById("fx-select-all").addEventListener("change", (event) => {
+itemsBox.addEventListener("change", (event) => {
+  if (event.target.id !== "fx-select-all") return;
   state.selected = event.target.checked ? new Set(state.entries.map((entry) => entry.path)) : new Set();
   renderSelection();
 });
 
-body.addEventListener("keydown", (event) => {
+// How many tiles fit in a row of the icon views (1 in list and details).
+function columns() {
+  if (!itemsBox.classList.contains("mx-items-grid")) return 1;
+  const tiles = itemsBox.querySelectorAll(".fx-row");
+  if (tiles.length < 2) return 1;
+  const top = tiles[0].offsetTop;
+  let count = 1;
+  while (count < tiles.length && tiles[count].offsetTop === top) count += 1;
+  return count;
+}
+
+const ARROW_STEPS = { ArrowDown: "down", ArrowUp: "up", ArrowLeft: "left", ArrowRight: "right" };
+
+itemsBox.addEventListener("keydown", (event) => {
   const tr = event.target.closest(".fx-row");
   if (!tr) return;
   const index = Number(tr.dataset.index);
-  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+  const direction = ARROW_STEPS[event.key];
+  const grid = itemsBox.classList.contains("mx-items-grid");
+  if (direction && (grid || direction === "up" || direction === "down") && !event.altKey) {
     event.preventDefault();
-    const next = body.querySelectorAll(".fx-row")[index + (event.key === "ArrowDown" ? 1 : -1)];
+    const across = grid ? columns() : 1;
+    const delta = { down: across, up: -across, left: -1, right: 1 }[direction];
+    const next = itemsBox.querySelectorAll(".fx-row")[index + delta];
     if (!next) return;
     focusRow(next);
     if (!(event.ctrlKey || event.metaKey) || event.shiftKey) select(Number(next.dataset.index), { range: event.shiftKey });
@@ -489,7 +653,7 @@ body.addEventListener("keydown", (event) => {
 });
 
 document.addEventListener("keydown", (event) => {
-  if (event.target.closest("input, textarea, select, .modal, .mx-context-menu")) return;
+  if (isViewerOpen() || event.target.closest("input, textarea, select, .modal, .mx-context-menu, .mx-lightbox")) return;
   const ctrl = event.ctrlKey || event.metaKey;
   const key = event.key.toLowerCase();
   if (ctrl && key === "a") {
@@ -838,7 +1002,7 @@ async function copyOrMoveTo(mode) {
 // Drag & drop
 // ---------------------------------------------------------------------------
 
-body.addEventListener("dragstart", (event) => {
+itemsBox.addEventListener("dragstart", (event) => {
   const tr = event.target.closest(".fx-row");
   if (!tr) return;
   const index = Number(tr.dataset.index);
@@ -880,7 +1044,7 @@ function acceptDrop(element, targetOf, loc) {
   });
 }
 
-body.addEventListener("dragover", (event) => {
+itemsBox.addEventListener("dragover", (event) => {
   const tr = event.target.closest(".fx-row");
   if (!tr || !event.dataTransfer.types.includes(DRAG_TYPE)) return;
   const entry = state.entries[Number(tr.dataset.index)];
@@ -889,12 +1053,12 @@ body.addEventListener("dragover", (event) => {
   tr.classList.add("is-drop-target");
 });
 
-body.addEventListener("dragleave", (event) => {
+itemsBox.addEventListener("dragleave", (event) => {
   const tr = event.target.closest(".fx-row");
   if (tr) tr.classList.remove("is-drop-target");
 });
 
-body.addEventListener("drop", (event) => {
+itemsBox.addEventListener("drop", (event) => {
   const tr = event.target.closest(".fx-row");
   if (!tr) return;
   tr.classList.remove("is-drop-target");
@@ -1299,7 +1463,14 @@ function contextMenu(event) {
   const items = selectedEntries();
   const single = items.length === 1 ? items[0] : null;
   const entries = [];
-  if (single) entries.push({ label: single.is_dir ? "Open" : "Download", icon: single.is_dir ? "folder" : "download", action: () => activate(single) });
+  if (single && single.kind) {
+    entries.push(
+      { label: "Preview", icon: single.kind === "video" ? "play" : "image", action: () => preview(single) },
+      { label: "Download", icon: "download", action: () => (window.location.href = downloadUrl(single)) },
+    );
+  } else if (single) {
+    entries.push({ label: single.is_dir ? "Open" : "Download", icon: single.is_dir ? "folder" : "download", action: () => activate(single) });
+  }
   entries.push(
     { label: "Copy", icon: "copy", action: () => toClipboard("copy") },
     { label: "Copy to…", icon: "usb", action: () => copyOrMoveTo("copy") },
@@ -1326,6 +1497,7 @@ onLongPress(content, contextMenu);
 // ---------------------------------------------------------------------------
 
 function wire() {
+  renderViewButtons();
   hydrateIcons();
   document.getElementById("fx-up").addEventListener("click", goUp);
   document.getElementById("fx-refresh").addEventListener("click", () => Promise.all([refresh(), loadLocations()]));

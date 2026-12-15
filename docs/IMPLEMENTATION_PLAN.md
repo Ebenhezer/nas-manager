@@ -859,3 +859,17 @@ Known limitations:
 - Folders created without the dialog (folder uploads, the copy picker, older folders) have no owner; only an admin can restrict them.
 - Paths are compared case-insensitively, so on a case-sensitive NAS disk a rule on `Diary` also hides a separate `DIARY` (fail closed).
 
+## Phase 24: completed
+
+Files page views and photo/video previews.
+
+- **Views:** Extra large / Large / Medium / Small icons, List and Details (the gallery's view styles and icons), switched from the address bar and remembered per browser (`nas.files.view`, default Details). Selection, keyboard (arrow keys move across and down the icon grid), drag and drop, clipboard and the context menu work the same in every view.
+- **Thumbnails:** `app/services/file_thumbnails.py` makes both sizes from one decode on first request (`GET /files/thumbnail`), caps concurrent renders at two, caches by path + size + mtime, marks undecodable files so they aren't retried, and is pruned by the media worker (512 MiB, LRU). Entries carry `kind`; files without a preview show their type icon.
+- **Viewer:** opening a photo or video (double-click, Enter, tap, or **Preview** in the context menu) opens `files_viewer.js`, a slimmed copy of the gallery lightbox: previous/next over the folder's photos and videos, zoom and pan (the original loads when zoomed in), slideshow, full screen, download. Videos play from `/files/content?inline=true`; a format the browser can't play says so and offers Download.
+- Also fixed: Escape and the arrow keys in the right-click menu (Files and Gallery) no longer raise an error in Bootstrap's dropdown handler.
+
+Known limitations:
+
+- HEIC photos have no preview (as in the gallery); videos need ffmpeg for a thumbnail, and only browser-playable formats (MP4/H.264, WebM, usually MOV) play in the viewer.
+- Thumbnails are made on first view, so the first visit to a large photo folder fills in gradually.
+

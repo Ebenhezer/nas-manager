@@ -166,7 +166,7 @@ def test_files_page_has_every_element_its_scripts_use(page: TestClient) -> None:
     response = page.get("/files")
     assert response.status_code == 200
     html = response.text
-    sources = [STATIC_DIR / "js" / "files.js"] + [
+    sources = [STATIC_DIR / "js" / "files.js", STATIC_DIR / "js" / "files_viewer.js"] + [
         STATIC_DIR / "js" / "gallery" / name for name in ("util.js", "menu.js", "dialogs.js")
     ]
     script = "\n".join(path.read_text() for path in sources)

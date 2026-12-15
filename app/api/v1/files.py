@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import FileResponse
@@ -61,6 +61,7 @@ from app.schemas.files import (
 )
 from app.services import (
     audit,
+    file_thumbnails,
     file_transfers,
     files,
     folder_access,
@@ -69,6 +70,7 @@ from app.services import (
     removable,
 )
 from app.services.file_transfers import Location, TransferManager
+from app.services.media.indexer import classify
 
 router = APIRouter(prefix="/files", tags=["files"])
 
@@ -283,11 +285,20 @@ def get_file_content(
     request: Request,
     root: str = Query(...),
     path: str = Query(...),
+    inline: bool = Query(default=False),
     current: CurrentUser = Depends(ANY_READ),
     db: Session = Depends(get_db),
 ) -> FileResponse:
     settings: Settings = request.app.state.settings
     loc = _access(request, db, current, root, write=False)
+    # Only images and videos may show inline (the viewer plays videos from
+    # here); anything else, HTML included, stays a download so it can never
+    # render on this site's origin.
+    preview = classify(path) if inline and file_thumbnails.preview_kind(path) else None
+    # A video player fetches the file in many Range requests while it plays
+    # and seeks; only the one from the start is audited.
+    ranged = request.headers.get("range", "").replace(" ", "")
+    record = preview is None or not ranged or ranged.startswith("bytes=0-")
     target = files.download_path(
         db,
         settings,
@@ -297,8 +308,42 @@ def get_file_content(
         actor=current.user,
         context=request_audit_context(request),
         scope=_scope(request, db, current, root, loc),
+        inline=preview is not None,
+        record=record,
     )
+    if preview is not None:
+        return FileResponse(
+            target, filename=target.name, media_type=preview[1], content_disposition_type="inline"
+        )
     return FileResponse(target, filename=target.name, media_type="application/octet-stream")
+
+
+@router.get("/thumbnail", response_class=FileResponse)
+def get_file_thumbnail(
+    request: Request,
+    root: str = Query(...),
+    path: str = Query(...),
+    size: Literal["small", "large"] = Query(default="small"),
+    current: CurrentUser = Depends(ANY_READ),
+    db: Session = Depends(get_db),
+) -> FileResponse:
+    """A WebP preview of an image or video (404 when there is none). Not
+    audited, like gallery thumbnails: listing a folder fetches many."""
+    settings: Settings = request.app.state.settings
+    loc = _access(request, db, current, root, write=False)
+    _, target = files.readable_file(
+        settings,
+        root_str=root,
+        **loc.flags,
+        rel_path=path,
+        scope=_scope(request, db, current, root, loc),
+    )
+    thumb = file_thumbnails.thumbnail(settings, target, size)
+    return FileResponse(
+        thumb,
+        media_type="image/webp",
+        headers={"Cache-Control": "private, max-age=86400"},
+    )
 
 
 @router.get("/search", response_model=SearchResult)

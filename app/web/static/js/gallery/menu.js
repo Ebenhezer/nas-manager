@@ -64,21 +64,31 @@ document.addEventListener("pointerdown", (event) => {
 window.addEventListener("blur", hideMenu);
 window.addEventListener("resize", hideMenu);
 document.addEventListener("scroll", hideMenu, true);
-menu.addEventListener("keydown", (event) => {
-  const buttons = Array.from(menu.querySelectorAll("button:not([disabled])"));
-  const index = buttons.indexOf(document.activeElement);
-  if (event.key === "Escape") {
-    event.preventDefault();
-    hideMenu();
-  } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-    event.preventDefault();
-    const step = event.key === "ArrowDown" ? 1 : -1;
-    const next = buttons[(index + step + buttons.length) % buttons.length];
-    if (next) next.focus();
-  } else if (event.key === "Tab") {
-    hideMenu();
-  }
-});
+// Keys are handled on the window in the capture phase: Bootstrap's dropdown
+// key handler listens on the document in the capture phase too, and this
+// menu (a .dropdown-menu without a toggle button) makes it throw.
+window.addEventListener(
+  "keydown",
+  (event) => {
+    if (!menu.contains(event.target)) return;
+    const buttons = Array.from(menu.querySelectorAll("button:not([disabled])"));
+    const index = buttons.indexOf(document.activeElement);
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      hideMenu();
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      event.stopPropagation();
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      const next = buttons[(index + step + buttons.length) % buttons.length];
+      if (next) next.focus();
+    } else if (event.key === "Tab") {
+      hideMenu();
+    }
+  },
+  true,
+);
 
 // Long-press on touch screens opens the context menu.
 export function onLongPress(element, handler) {
