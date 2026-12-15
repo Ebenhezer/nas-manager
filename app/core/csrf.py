@@ -4,9 +4,9 @@ Defence in depth on top of SameSite cookies:
 
 * Double-submit: every unsafe request that carries the ``nas_csrf`` cookie
   must echo its value in ``X-CSRF-Token`` (fetch) or the ``_csrf`` form field.
-* Session binding: when the request also carries the session cookie, the
-  echoed token must additionally match the digest stored in the session row,
-  so a stolen CSRF cookie alone is useless.
+* Session binding: when the request also carries the cookie of a live
+  session, the echoed token must additionally match the digest stored in the
+  session row, so a stolen CSRF cookie alone is useless.
 
 Pure API clients that send *no* cookies are not blocked, and neither are
 requests that carry ``Authorization: Bearer`` (Phase 6): the API then
@@ -45,12 +45,16 @@ class CSRFProtectMiddleware(BaseHTTPMiddleware):
         csrf_cookie_name: str,
         session_cookie_name: str,
         csrf_max_age_seconds: int,
+        extra_cookie_names: tuple[str, ...] = (),
         cookie_secure: bool,
         cookie_samesite: Literal["lax", "strict", "none"],
     ) -> None:
         super().__init__(app)  # type: ignore[arg-type]
         self.csrf_cookie_name = csrf_cookie_name
         self.session_cookie_name = session_cookie_name
+        # Other cookies that grant access (Phase 19: the protected-folder
+        # grant), so a request carrying one is checked like a session.
+        self.extra_cookie_names = extra_cookie_names
         self.csrf_max_age_seconds = csrf_max_age_seconds
         self.cookie_secure = cookie_secure
         self.cookie_samesite = cookie_samesite
@@ -91,6 +95,7 @@ class CSRFProtectMiddleware(BaseHTTPMiddleware):
         return bool(
             request.cookies.get(self.csrf_cookie_name)
             or request.cookies.get(self.session_cookie_name)
+            or any(request.cookies.get(name) for name in self.extra_cookie_names)
         )
 
     def _valid(self, request: Request, cookie_token: str, submitted: str) -> bool:
@@ -105,8 +110,14 @@ class CSRFProtectMiddleware(BaseHTTPMiddleware):
 
     @staticmethod
     def _session_row(request: Request, raw_token: str) -> AuthSession | None:
-        """Look up the session for the session-bound CSRF check. Failures are
-        treated as "no session row" so the double-submit check still runs."""
+        """Look up the *live* session for the session-bound CSRF check.
+
+        Expired and revoked rows are kept for the audit trail, so a browser can
+        still send a dead session's cookie (e.g. returning to the login page
+        days later). Binding to such a row would reject every fresh login
+        token, so dead sessions are treated as "no session row" and only the
+        double-submit check applies. Lookup failures are treated the same way.
+        """
         try:
             from typing import cast
 
@@ -117,7 +128,9 @@ class CSRFProtectMiddleware(BaseHTTPMiddleware):
                 row = session.execute(
                     select(AuthSession).where(AuthSession.token_hash == token_digest(raw_token))
                 ).scalar_one_or_none()
-                return cast("AuthSession | None", row)
+                if row is None or row.is_revoked or row.is_expired:
+                    return None
+                return cast("AuthSession", row)
         except Exception:
             return None
 

@@ -699,3 +699,163 @@ Delivered:
 | `ruff` / `ruff format` | clean; mypy finds no errors in the new modules |
 | Headless Chromium against an isolated server, with a tmpfs mounted under the scratch removable dir as the "USB drive" | Copy to… the drive, Ctrl+C/Ctrl+V, conflict prompt (keep both), drag USB → NAS, delete on USB, operator sees only USB, Disks card, phone width; no page errors |
 | Live helper mount on a real device | **not run** (user decision). Real USB hot-plug cannot be exercised in this container. |
+
+## Phase 17: completed
+
+A public share folder: users with permission fill it from the File manager (files and whole folders); anyone with the link can browse and download it without an account.
+
+Delivered:
+
+- **Config**: `NAS_PUBLIC_SHARE_DIR` (default `<data_dir>/public`), `NAS_PUBLIC_SHARE_ENABLED` (default off), ZIP caps (`_ZIP_MAX_BYTES` 2 GiB, `_ZIP_MAX_FILES` 5000) and a per-address rate limit (`_RATE_MAX_REQUESTS` 120 per `_RATE_WINDOW_SECONDS` 60). A validator refuses a share directory that overlaps private data.
+- **Settings**: "Share the public folder" toggle (`public_share_enabled`, runtime override, audited as `public_share.toggle_changed`).
+- **Permissions**: `public_share:read` / `public_share:write`; migration 0016 grants both to admin and read to operator.
+- **File manager**: the share is a "Public" location (globe icon, "Shared publicly" group) gated by `public_share:*`; not journaled for sync. New for every location: **Upload folder** (`webkitdirectory`) and dropping folders onto the page, both recreating the tree with `/files/mkdir` (409 = already there). On the Public location: **Copy public link** (toolbar and context menu).
+- **Anonymous API** (`app/api/v1/public_share.py`, `app/services/public_share.py`): listing, file download with Range, streamed folder ZIP. Hidden names and symlinks are never listed or served; downloads are `attachment` + `nosniff` + `CSP: sandbox`.
+- **Page**: `/public` (`?path=` deep links, back button, per-file Download, per-folder ZIP, phone width).
+- **Deploy/docs**: both env templates, nginx `limit_req` zone and locations for the share, API/SECURITY/ARCHITECTURE/INSTALLATION.
+
+Design decisions:
+
+- Deep links use `/public?path=` rather than `/public/<path>`: a shared folder named `upload` would otherwise collide with the drop page at `/public/upload`.
+- ZIPs stream from a write-only buffer instead of a temp file (the plan's first idea): no extra disk use, nothing to clean up after a crash, and the download starts at once. The caps are checked on a full walk before the first byte.
+- Single-file downloads are neither rate limited nor audited (video seeking issues many Range requests); they are logged.
+
+Known limitations:
+
+- Resumable (chunked) uploads do not target the share; the Files page uses single-shot uploads (`NAS_MAX_UPLOAD_BYTES` per file).
+- No per-item sharing or expiring links: the whole folder is public while the switch is on.
+- The JavaScript was not syntax-checked or run in a browser here (no Node.js or browser in this environment).
+
+## Phase 18: completed
+
+An admin chooses where the public drop folder and the public share live: internal, a USB drive or a NAS folder.
+
+Delivered:
+
+- **`app/services/public_locations.py`**: location choice per feature (JSON in `app_settings`), USB recognition by marker file + random id, NAS folders inside file roots, overlap rules, status with free space, choices, audited changes.
+- **Drop folder**: uploads go to the chosen folder (`<folder>/<date>/<name>` off the internal disk); 503 before the body is read while the drive is away; 507 below `NAS_PUBLIC_UPLOAD_MIN_FREE_BYTES` or on `ENOSPC`; resumable public uploads stage internally and move across file systems on completion; each record keeps `location` + `stored_path` (migration 0017); deletion re-resolves the drive (409 while away); cleanup skips absent drives.
+- **Public share**: served from the chosen folder (404 while away); the Files page's Public location follows it ("Public (USB: …)") and disappears while it is unplugged.
+- **API/UI**: `GET/PUT /settings/public-locations[/{upload|share}]`; Location pickers with live status on the Settings page; upload page shows "temporarily unavailable"; Uploads page shows each file's location and disables Delete while its drive is away.
+- **Also fixed**: the two Phase 17 test expectations in `tests/test_file_transfers.py` (operators now also see the read-only Public location).
+
+Design decisions:
+
+- A marker file rather than the filesystem UUID: it needs no udev (containers, minimal installs), survives relabelling, works on any file system the drive auto-mounts with, and pins the exact folder.
+- `files.is_synced_root` journals only configured file roots, so the file service needs no database access to know where the share is.
+- Internal uploads keep the hashed per-uploader layout, so existing files, records and tests are unchanged.
+
+Known limitations:
+
+- Files already uploaded are not moved when the location changes; they stay manageable where they are.
+- If someone deletes the marker file on a PC, the drive is no longer recognised until an admin picks it again.
+- Not exercised against a real USB drive or in a browser here (no Node.js, browser or hot-plug in this environment); drives are simulated in the tests.
+
+## Phase 19: completed
+
+Protected folders in the public share: top-level folders that open only with an access code, so people without an account can store and fetch files.
+
+Delivered:
+
+- **Model** (migration 0018): `protected_folders` (Argon2id code hash, quota ledger, creator, lockout) and `protected_folder_grants` (SHA-256 of the browser's grant token, per folder, with expiry); permission `public_share:protect` (admin).
+- **`app/services/protected_folders.py`**: create (visitor or staff), protect an existing folder, unlock with per-address throttle and per-folder lockout, grants, full control inside (list, file, ZIP, upload, mkdir, rename, delete), change code (revokes grants), quota, unprotect, delete, hourly sweep of idle visitor folders.
+- **Public share**: protected folders listed with a lock at the root, refused everywhere else (403 `locked`, matched ignoring case and by inode), left out of root ZIPs, never exposed by switching the feature off.
+- **API**: `/public/protected/*` for visitors, `/protected-folders/*` for staff, two switches in `/settings`. The grant cookie triggers the CSRF check.
+- **UI**: `/public` unlock form, toolbar (Upload, New folder, Lock, Change code, Delete folder), per-row Rename/Delete, "New protected folder" when visitors may create; Settings card with switches, create/protect form and the folder table; lock badge in the File manager.
+- **File manager**: refuses to rename or move a protected folder; deleting one drops its record.
+
+Design decisions:
+
+- Only top-level folders can be protected, so one lookup on the first path component decides every request.
+- Records match by name against whatever folder the share uses now and are kept when the folder is missing: moving the share or unplugging the drive fails closed.
+- Uploads take the raw body, so grant, quota and space are checked before any byte is read, without a guard middleware.
+
+Known limitations:
+
+- The per-address throttles are in-process and reset on restart, like the login throttle; the per-folder lockout is persisted.
+- No resumable uploads into protected folders; one file per request up to `NAS_PUBLIC_PROTECTED_MAX_FILE_BYTES`.
+- Not exercised in a browser here (no Node.js or browser in this environment).
+
+## Phase 20: completed
+
+Remote Sync can sync into a folder on a plugged-in USB drive, not only inside `NAS_FILE_ROOTS`, and the folder is picked with a browser instead of typed.
+
+Delivered:
+
+- **Model** (migration 0019): `sync_jobs.local_kind` (`nas` | `usb`), `local_drive_id`, `local_drive_label`. Existing jobs become `nas`.
+- **Drive identity** (`app/services/removable.py`): a random id in `.nas-manager-drive-id` at the top of the drive, written the first time a job uses it; `find_drive_by_id` only looks at mounted drives.
+- **`app/services/remote_sync.py`**: `_clean_local` validates either kind; `resolve_local` finds the drive at run time (not connected / read-only fail the run); a per-action guard stops the run if the drive is pulled out; `local_status` for the job list. NAS Manager's `.nas-manager-*` marker files are excluded from every sync.
+- **API**: `local_kind` and `drive_root` on create/update; `local_available`, `local_description`, `local_drive_root` in job objects; USB jobs need `removable:write`.
+- **Config export/import** carries the drive id, so an imported USB job works when that drive is plugged in.
+- **UI**: a "Local destination" select (NAS roots and writable USB drives) and a folder browser with "New folder" in the job dialog; the jobs table shows where each job syncs and flags unplugged drives.
+
+Design decisions:
+
+- Internal disks are offered only through `NAS_FILE_ROOTS` (mount them at or under a root), so sync never reaches system folders.
+- One marker per drive, not per job, so several jobs can share a drive and the marker sits outside most synced folders; when the whole drive is synced it is excluded.
+
+Known limitations:
+
+- A scheduled USB job keeps queuing (and failing with "not connected") while its drive is unplugged.
+- Not exercised in a browser here (no Node.js or browser in this environment).
+
+### Gallery uploads (follow-up)
+
+- Uploading while an album is open stores the files in `My library/Albums/<album name>/` and adds them to the album (`album_id` on `POST /media/upload`). Renaming an album does not move files; later uploads use the new name.
+- The Gallery shows an upload panel: destination, overall bytes, speed and time left, each file's state (waiting, %, processing, done, failed with the reason, cancelled), Cancel and Hide. Uploads run one at a time through one queue; leaving the page while uploading asks for confirmation.
+- Not exercised in a browser here (no Node.js or browser in this environment).
+
+## Phase 21: completed
+
+Format a USB drive as exFAT from the Disks page.
+
+Delivered:
+
+- **Helper** (`app/helper/removable.py`):
+  - `disk_facts` describes a whole disk: model, serial, size, partitions, NAS-managed mounts, and blockers (not removable, system mounts, active holders, swap, fstab lines).
+  - `format_disk`, while holding the auto-mounter's lock:
+    1. re-checks the facts against the previewed serial and size;
+    2. unmounts the NAS mounts;
+    3. runs `wipefs` on each partition and then the disk;
+    4. runs `sfdisk` (one partition: MBR type 7, or GPT basic data above 2 TiB);
+    5. runs `mkfs.exfat -L <label>`, then `sync`;
+    6. reconciles, so the new volume mounts.
+  - New ops: `removable.disk` (read-only) and `removable.format` (intent-bound). There are now 17 ops; `_run` can feed stdin.
+- **Permission** `disks:format` (migration 0020 grants it to admin only). The routes are `POST /disks/removable/{name}/format/preview` and `…/format`, which need `confirm: true`, the typed disk name and the intent. The web side also refuses while a Files-page copy uses the drive, and warns about sync jobs bound to it. Audited as `disk.formatted`.
+- **Disks page**: the USB card groups volumes per disk. Admins get **Format…** (since moved to the page's last tab, **Format drives**, behind a red *Danger zone* alert; the page is now tabbed: USB drives (default, information only), Physical disks, Mounted volumes, RAID arrays, and the selected tab is kept in the URL hash), which opens a dialog with the label, the facts, what will be erased, blockers and warnings, a type-the-name confirmation, and a busy state that can't be dismissed mid-format.
+- The reason shown for RAID members now explains the options (format to reuse, or assemble with mdadm to read).
+
+Design decisions:
+
+- exFAT only (user decision): it reads and writes on every desktop OS and has no 4 GB limit.
+- Stale RAID superblocks from another NAS are erased, not blockers; an assembled array is stopped first when it uses only this disk (see the follow-up below).
+- A disk in `/etc/fstab` is refused rather than formatted, because the new UUID would leave a dangling fstab line that can stop the NAS booting.
+
+Known limitations:
+
+- Formatting runs synchronously inside one request (helper timeout 900 s). exFAT creation is quick even on large disks.
+- Not run against a real device here; all tests use fakes.
+
+Follow-up: running arrays from another NAS
+
+- On the real NAS the ASUSTOR disk was refused because udev had assembled its arrays (md125–md127) on plug-in. `disk_facts` now treats an md holder whose members are all on this disk, and which is not mounted, swap, in fstab or under LVM/dm, as an array to stop (`arrays`) instead of a blocker. `format_disk` runs `mdadm --stop`, `udevadm settle` and `mdadm --zero-superblock --force` on the members before wiping, retrying up to 3 times in case udev re-assembles an array in between.
+- The preview lists the arrays in a warning; the audit entry records `stopped_arrays`. Arrays spanning another disk, and dm/LVM holders, remain blockers. The missing-exFAT message now gives the apt command.
+
+## Phase 22: completed
+
+Private and shared folders on the Files page.
+
+- **Model:** `folder_rules` (location kind and key — a NAS root's path or a USB drive's id — the folder's path, inode, owner, `restricted`) and `folder_rule_grants` (user or group, `can_edit`); migration 0021, which also grants the new `files:admin` token to the admin role. A row with `restricted = false` only records the folder's owner, so they can make it private later.
+- **Service:** `app/services/folder_access.py`. A `Scope` per request answers read/edit/manage for a path (every restricted rule on the way down must allow it), prunes walks, describes badges, repairs rules after renames done outside the app (inode, NAS roots only) and keeps rules attached on rename, delete, move and copy.
+- **Enforced in:** the Files routes (list, content, search, upload, mkdir, rename, delete), copy/move transfers (request checks plus rule cloning in the worker before data arrives), resumable uploads, `/sync/changes`, and shared photo libraries (indexer, folder listing, folder rename/delete/move; a folder that becomes private queues a rescan).
+- **API:** `mkdir` takes `visibility` and `grants`; `GET/PUT /files/access`; `GET /files/share-targets`; entries carry `access`, `owner`, `can_manage`, `can_edit`. Audited as `file.access_changed`.
+- **UI:** the New folder dialog asks *Everyone / Only me / Specific people* with a searchable people-and-groups list (view/edit per entry, "can't open Files" warnings); **Sharing…** in the toolbar and context menu; lock and people badges; view-only folders disable upload, rename and delete.
+
+Design decisions (user): admins see everything; per-person view or edit; people and groups; NAS folders and USB drives (the public share keeps its own protection).
+
+Known limitations:
+
+- Web app only: Samba, SSH, backups and remote sync jobs are not restricted.
+- The sync change feed can still list paths of private folders after they are deleted.
+- Folders created without the dialog (folder uploads, the copy picker, older folders) have no owner; only an admin can restrict them.
+- Paths are compared case-insensitively, so on a case-sensitive NAS disk a rule on `Diary` also hides a separate `DIARY` (fail closed).
+

@@ -14,6 +14,7 @@ import ftplib
 import posixpath
 import ssl
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, BinaryIO
 
@@ -43,6 +44,9 @@ class FtpProvider(RemoteProvider):
         self.tls = tls
         self.timeout = timeout
         self._ftp: ftplib.FTP | None = None
+        # Set once a server refused RETR of a full path but served the file
+        # from inside its folder; later downloads go straight to the folder.
+        self._retr_in_folder = False
 
     def connect(self) -> None:
         ftp: ftplib.FTP
@@ -59,7 +63,7 @@ class FtpProvider(RemoteProvider):
             ftp.set_pasv(self.passive)
         except ftplib.error_perm as exc:
             _quiet_close(ftp)
-            raise RemoteError("FTP login refused by the server") from exc
+            raise RemoteError(f"FTP login refused by the server: {exc}") from exc
         except ssl.SSLError as exc:
             _quiet_close(ftp)
             raise RemoteError(f"TLS negotiation with {self.host} failed: {exc}") from exc
@@ -126,10 +130,48 @@ class FtpProvider(RemoteProvider):
         return None
 
     def download(self, path: str, out: BinaryIO) -> None:
+        full = self._abs(path)
+        written = 0
+
+        def write(data: bytes) -> None:
+            nonlocal written
+            written += len(data)
+            out.write(data)
+
+        if not self._retr_in_folder:
+            try:
+                self.ftp.retrbinary(f"RETR {full}", write)
+                return
+            except ftplib.error_perm as exc:
+                # Some servers (e.g. ProFTPD with virtual share folders) list
+                # a folder by its full path but refuse RETR of a full path;
+                # GUI clients change into the folder and ask for the name.
+                if not str(exc).startswith("550") or written:
+                    raise RemoteError(f"Download failed: {exc}", details={"path": path}) from exc
+                refused: ftplib.Error | None = exc
+            except _ERRORS as exc:
+                raise RemoteError(f"Download failed: {exc}", details={"path": path}) from exc
+        else:
+            refused = None
         try:
-            self.ftp.retrbinary(f"RETR {self._abs(path)}", out.write)
+            self._retr_from_folder(full, write)
         except _ERRORS as exc:
-            raise RemoteError(f"Download failed: {exc}", details={"path": path}) from exc
+            reason = refused if refused is not None else exc
+            raise RemoteError(f"Download failed: {reason}", details={"path": path}) from exc
+        self._retr_in_folder = True
+
+    def _retr_from_folder(self, full: str, write: Callable[[bytes], None]) -> None:
+        folder, name = posixpath.split(full)
+        if not folder:  # already relative to the login folder
+            self.ftp.retrbinary(f"RETR {name}", write)
+            return
+        previous = self.ftp.pwd()
+        self.ftp.cwd(folder)
+        try:
+            self.ftp.retrbinary(f"RETR {name}", write)
+        finally:
+            with contextlib.suppress(*_ERRORS):
+                self.ftp.cwd(previous)
 
     def upload(self, source: BinaryIO, path: str) -> None:
         temporary = join(parent_of(path), f"{REMOTE_TMP_PREFIX}{uuid.uuid4().hex}.part")
@@ -196,7 +238,13 @@ def _int(value: str | None) -> int:
 
 
 def _quiet_close(ftp: ftplib.FTP) -> None:
+    """Say goodbye if possible, then close.
+
+    After a failed ``connect()`` ftplib has no socket (``sock is None``) and
+    ``quit()`` raises ``AttributeError`` from ``None.sendall``; letting that
+    escape would replace the real connection error with a meaningless one.
+    """
     try:
         ftp.quit()
-    except _ERRORS:
+    except (*_ERRORS, AttributeError):
         ftp.close()

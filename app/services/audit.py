@@ -34,6 +34,8 @@ CATEGORY_SETTINGS = "settings"
 CATEGORY_FILE = "file"
 CATEGORY_SAMBA = "samba"
 CATEGORY_PUBLIC_UPLOAD = "public_upload"
+CATEGORY_PUBLIC_SHARE = "public_share"
+CATEGORY_PUBLIC_PROTECTED = "public_protected"
 CATEGORY_DISK = "disk"
 CATEGORY_RAID = "raid"
 CATEGORY_API_TOKEN = "api_token"  # noqa: S105
@@ -96,6 +98,7 @@ FILE_DOWNLOADED = "file.downloaded"
 FILE_DELETED = "file.deleted"
 FILE_RENAMED = "file.renamed"
 FILE_CREATED_DIR = "file.created_dir"
+FILE_ACCESS_CHANGED = "file.access_changed"
 # Copy/move jobs from the Files page (Phase 16)
 FILE_TRANSFER_STARTED = "file_transfer.started"
 FILE_TRANSFER_FINISHED = "file_transfer.finished"
@@ -115,6 +118,30 @@ PUBLIC_UPLOAD_QUOTA_CHANGED = "public_upload.quota_changed"
 PUBLIC_UPLOAD_FILE_DELETED = "public_upload.file_deleted"
 PUBLIC_UPLOAD_CLEANUP = "public_upload.cleanup"
 PUBLIC_UPLOAD_TOGGLE_CHANGED = "public_upload.toggle_changed"
+PUBLIC_UPLOAD_LOCATION_CHANGED = "public_upload.location_changed"
+
+# public share events (Phase 17)
+PUBLIC_SHARE_TOGGLE_CHANGED = "public_share.toggle_changed"
+PUBLIC_SHARE_ZIP_DOWNLOADED = "public_share.zip_downloaded"
+PUBLIC_SHARE_RATE_LIMITED = "public_share.rate_limited"
+PUBLIC_SHARE_LOCATION_CHANGED = "public_share.location_changed"
+
+# protected folders in the public share (Phase 19)
+PUBLIC_PROTECTED_TOGGLE_CHANGED = "public_protected.toggle_changed"
+PUBLIC_PROTECTED_CREATED = "public_protected.created"
+PUBLIC_PROTECTED_CREATE_REJECTED = "public_protected.create_rejected"
+PUBLIC_PROTECTED_UNLOCKED = "public_protected.unlocked"
+PUBLIC_PROTECTED_UNLOCK_FAILED = "public_protected.unlock_failed"
+PUBLIC_PROTECTED_LOCKED_OUT = "public_protected.locked_out"
+PUBLIC_PROTECTED_CODE_CHANGED = "public_protected.code_changed"
+PUBLIC_PROTECTED_QUOTA_CHANGED = "public_protected.quota_changed"
+PUBLIC_PROTECTED_REMOVED = "public_protected.removed"
+PUBLIC_PROTECTED_DELETED = "public_protected.deleted"
+PUBLIC_PROTECTED_UPLOADED = "public_protected.uploaded"
+PUBLIC_PROTECTED_FOLDER_CREATED = "public_protected.folder_created"
+PUBLIC_PROTECTED_ENTRY_RENAMED = "public_protected.entry_renamed"
+PUBLIC_PROTECTED_ENTRY_DELETED = "public_protected.entry_deleted"
+PUBLIC_PROTECTED_SWEPT = "public_protected.swept"
 
 # disk events (Phase 5)
 DISK_MOUNTED = "disk.mounted"
@@ -179,6 +206,7 @@ DISK_REMOVABLE_MOUNTED = "disk.removable_mounted"
 DISK_REMOVABLE_UNMOUNTED = "disk.removable_unmounted"
 DISK_REMOVABLE_MOUNT_FAILED = "disk.removable_mount_failed"
 DISK_REMOVABLE_RESCAN = "disk.removable_rescan"
+DISK_FORMATTED = "disk.formatted"
 # Explorer-style gallery (Phase 15)
 MEDIA_ITEMS_DOWNLOADED = "media.items_downloaded"
 MEDIA_ITEMS_MOVED = "media.items_moved"
@@ -225,6 +253,9 @@ CONFIG_ROLLED_BACK = "config.rolled_back"
 # Process lifecycle (Phase 13)
 SYSTEM_STARTED = "system.started"
 SYSTEM_STOPPED = "system.stopped"
+# Service restarts from the Monitoring page
+SERVICE_RESTART_REQUESTED = "system.service_restart_requested"
+SERVICE_RESTART_FAILED = "system.service_restart_failed"
 
 # Auditing and syslog (Phase 13)
 AUDIT_EXPORTED = "audit.exported"

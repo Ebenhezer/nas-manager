@@ -158,6 +158,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if settings.public_upload_rate_max_requests
         else None
     )
+    # Listing / ZIP request rate of the public share folder (Phase 17), per
+    # client address; the audit throttle records the first rejection and the
+    # first ZIP download per address and window.
+    app.state.public_share_throttle = (
+        SlidingWindowThrottle(
+            max_attempts=settings.public_share_rate_max_requests,
+            window_seconds=settings.public_share_rate_window_seconds,
+        )
+        if settings.public_share_rate_max_requests
+        else None
+    )
+    app.state.public_share_audit_throttle = DenialThrottle(
+        window_seconds=settings.public_share_rate_window_seconds
+    )
+    # Protected folders (Phase 19): code guesses per client address, and how
+    # many folders one address may create, each in its own window.
+    app.state.protected_unlock_throttle = SlidingWindowThrottle(
+        max_attempts=settings.public_protected_unlock_max_attempts,
+        window_seconds=settings.public_protected_unlock_window_seconds,
+    )
+    app.state.protected_create_throttle = (
+        SlidingWindowThrottle(
+            max_attempts=settings.public_protected_create_per_ip,
+            window_seconds=settings.public_protected_create_window_seconds,
+        )
+        if settings.public_protected_create_per_ip
+        else None
+    )
 
     register_exception_handlers(app)
     # Last added middleware is outermost: RequestContextMiddleware must stay
@@ -172,6 +200,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         CSRFProtectMiddleware,
         csrf_cookie_name=settings.csrf_cookie_name,
         session_cookie_name=settings.session_cookie_name,
+        extra_cookie_names=(settings.public_protected_grant_cookie_name,),
         csrf_max_age_seconds=settings.csrf_max_age_seconds,
         cookie_secure=settings.session_cookie_secure,
         cookie_samesite=settings.session_cookie_samesite,

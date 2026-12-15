@@ -15,6 +15,8 @@ class PublicUploadPolicy(BaseModel):
     enabled: bool
     max_file_bytes: int
     filename_max_length: int = MAX_FILENAME_LENGTH
+    # Phase 18: false while the drive chosen for uploads is not connected.
+    available: bool = True
 
 
 class PublicUploadResult(BaseModel):
@@ -41,7 +43,10 @@ class UploaderSummary(BaseModel):
 
 class PublicUploadStatus(BaseModel):
     enabled: bool
+    # The folder uploads go to now ("" while the chosen drive is away).
     dir: str
+    location: str
+    available: bool
     max_file_bytes: int
     default_quota_bytes: int
     total_uploaders: int
@@ -61,6 +66,9 @@ class PublicUploadFileOut(BaseModel):
     size_bytes: int
     ip_address: str | None
     created_at: datetime
+    # Where it is stored (Phase 18) and whether that drive is connected.
+    location: str = "Internal"
+    available: bool = True
 
 
 class PublicUploadFilesPage(BaseModel):

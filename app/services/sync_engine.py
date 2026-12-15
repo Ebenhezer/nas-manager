@@ -588,7 +588,14 @@ class SyncExecutor:
         entry = self.remote.get(rel)
         if entry is None:
             raise _Skip("remote file vanished")
-        temporary = self._download_temp(rel)
+        try:
+            temporary = self._download_temp(rel)
+        except RemoteError as exc:
+            # Deleted or moved on the remote since the scan: skip it (the next
+            # run sees the change) instead of counting towards the error stop.
+            if self.provider.is_gone(self.remote_path(rel)):
+                raise _Skip("remote file vanished") from exc
+            raise
         placed = self._place(temporary, rel, expect_local=expect_local)
         self.counters.downloaded += 1
         self._save_baseline(rel, placed, entry)

@@ -40,15 +40,26 @@ ROUTE_EVENTS: dict[str, tuple[str, ...]] = {
     "POST /api/v1/files/upload": (A.FILE_UPLOADED,),
     "POST /api/v1/files/mkdir": (A.FILE_CREATED_DIR,),
     "PATCH /api/v1/files/rename": (A.FILE_RENAMED,),
+    "PUT /api/v1/files/access": (A.FILE_ACCESS_CHANGED,),
     "DELETE /api/v1/files": (A.FILE_DELETED,),
     "POST /api/v1/files/transfers": (A.FILE_TRANSFER_STARTED,),
     "POST /api/v1/disks/removable/rescan": (A.DISK_REMOVABLE_RESCAN,),
+    "POST /api/v1/disks/removable/{name}/format": (A.DISK_FORMATTED, A.DISK_ACTION_FAILED),
     "POST /api/v1/files/transfers/{transfer_id}/cancel": (A.FILE_TRANSFER_CANCEL_REQUESTED,),
     "POST /api/v1/samba/shares": (A.SAMBA_SHARE_CREATED,),
     "PATCH /api/v1/samba/shares/{share_id}": (A.SAMBA_SHARE_UPDATED,),
     "DELETE /api/v1/samba/shares/{share_id}": (A.SAMBA_SHARE_DELETED,),
     "POST /api/v1/samba/apply": (A.SAMBA_CONFIG_APPLIED,),
-    "PUT /api/v1/settings": (A.SETTINGS_UPDATED, A.PUBLIC_UPLOAD_TOGGLE_CHANGED),
+    "PUT /api/v1/settings": (
+        A.SETTINGS_UPDATED,
+        A.PUBLIC_UPLOAD_TOGGLE_CHANGED,
+        A.PUBLIC_SHARE_TOGGLE_CHANGED,
+        A.PUBLIC_PROTECTED_TOGGLE_CHANGED,
+    ),
+    "PUT /api/v1/settings/public-locations/{feature}": (
+        A.PUBLIC_UPLOAD_LOCATION_CHANGED,
+        A.PUBLIC_SHARE_LOCATION_CHANGED,
+    ),
     "POST /api/v1/disks/{name}/mount": (A.DISK_MOUNTED, A.DISK_ACTION_FAILED),
     "POST /api/v1/disks/{name}/unmount": (A.DISK_UNMOUNTED, A.DISK_ACTION_FAILED),
     "POST /api/v1/storage/raid/{name}/scrub": (A.RAID_SCRUB_STARTED, A.RAID_ACTION_FAILED),
@@ -56,6 +67,35 @@ ROUTE_EVENTS: dict[str, tuple[str, ...]] = {
     "PATCH /api/v1/public/uploads/quotas/{uploader_key}": (A.PUBLIC_UPLOAD_QUOTA_CHANGED,),
     "DELETE /api/v1/public/uploads/files/{file_id}": (A.PUBLIC_UPLOAD_FILE_DELETED,),
     "POST /api/v1/public/uploads/cleanup": (A.PUBLIC_UPLOAD_CLEANUP,),
+    "POST /api/v1/public/protected": (
+        A.PUBLIC_PROTECTED_CREATED,
+        A.PUBLIC_PROTECTED_CREATE_REJECTED,
+    ),
+    "POST /api/v1/public/protected/{folder_id}/unlock": (
+        A.PUBLIC_PROTECTED_UNLOCKED,
+        A.PUBLIC_PROTECTED_UNLOCK_FAILED,
+        A.PUBLIC_PROTECTED_LOCKED_OUT,
+    ),
+    "POST /api/v1/public/protected/{folder_id}/upload": (A.PUBLIC_PROTECTED_UPLOADED,),
+    "POST /api/v1/public/protected/{folder_id}/mkdir": (A.PUBLIC_PROTECTED_FOLDER_CREATED,),
+    "POST /api/v1/public/protected/{folder_id}/rename": (A.PUBLIC_PROTECTED_ENTRY_RENAMED,),
+    "DELETE /api/v1/public/protected/{folder_id}/entry": (A.PUBLIC_PROTECTED_ENTRY_DELETED,),
+    "POST /api/v1/public/protected/{folder_id}/code": (
+        A.PUBLIC_PROTECTED_CODE_CHANGED,
+        A.PUBLIC_PROTECTED_UNLOCK_FAILED,
+    ),
+    "POST /api/v1/public/protected/{folder_id}/delete": (
+        A.PUBLIC_PROTECTED_DELETED,
+        A.PUBLIC_PROTECTED_UNLOCK_FAILED,
+    ),
+    "POST /api/v1/protected-folders": (A.PUBLIC_PROTECTED_CREATED,),
+    "POST /api/v1/protected-folders/{folder_id}/code": (A.PUBLIC_PROTECTED_CODE_CHANGED,),
+    "PATCH /api/v1/protected-folders/{folder_id}": (A.PUBLIC_PROTECTED_QUOTA_CHANGED,),
+    "DELETE /api/v1/protected-folders/{folder_id}": (
+        A.PUBLIC_PROTECTED_REMOVED,
+        A.PUBLIC_PROTECTED_DELETED,
+    ),
+    "POST /api/v1/protected-folders/sweep": (A.PUBLIC_PROTECTED_SWEPT,),
     "POST /api/v1/tokens": (A.API_TOKEN_CREATED,),
     "DELETE /api/v1/tokens/{token_id}": (A.API_TOKEN_REVOKED,),
     "DELETE /api/v1/admin/tokens/{token_id}": (A.API_TOKEN_REVOKED,),
@@ -99,6 +139,10 @@ ROUTE_EVENTS: dict[str, tuple[str, ...]] = {
     "PATCH /api/v1/alert-rules/{rule_id}": (A.ALERT_RULE_UPDATED,),
     "DELETE /api/v1/alert-rules/{rule_id}": (A.ALERT_RULE_DELETED,),
     "POST /api/v1/alert-channels": (A.ALERT_CHANNEL_CREATED,),
+    "POST /api/v1/monitoring/services/{unit}/restart": (
+        A.SERVICE_RESTART_REQUESTED,
+        A.SERVICE_RESTART_FAILED,
+    ),
     "PATCH /api/v1/alert-channels/{channel_id}": (A.ALERT_CHANNEL_UPDATED,),
     "DELETE /api/v1/alert-channels/{channel_id}": (A.ALERT_CHANNEL_DELETED,),
     "POST /api/v1/alert-channels/{channel_id}/test": (A.ALERT_CHANNEL_TESTED,),
@@ -125,6 +169,10 @@ ROUTE_EVENTS: dict[str, tuple[str, ...]] = {
 }
 
 EXEMPT: dict[str, str] = {
+    "POST /api/v1/public/protected/{folder_id}/lock": (
+        "forgets this browser's own grant; grants nothing and changes no files"
+    ),
+    "POST /api/v1/disks/removable/{name}/format/preview": "read-only preview, changes nothing",
     "POST /api/v1/disks/{name}/mount/preview": "read-only preview, changes nothing",
     "POST /api/v1/disks/{name}/unmount/preview": "read-only preview, changes nothing",
     "POST /api/v1/storage/raid/{name}/scrub/preview": "read-only preview, changes nothing",

@@ -342,36 +342,269 @@ function renderUsb(status, removable) {
   }
   const list = document.getElementById("usb-list");
   list.replaceChildren();
-  const devices = removable ? removable.devices : [];
-  if (!devices.length) {
+  const disks = groupUsbDisks(removable ? removable.devices : []);
+  setTabCount("usb", removable ? disks.size : null);
+  if (!disks.size) list.append(emptyItem(removable ? "No USB drive is plugged in." : "USB drive details are not available."));
+  for (const [diskName, parts] of disks) {
     const item = document.createElement("li");
-    item.className = "text-body-secondary small";
-    item.textContent = removable ? "No USB drive is plugged in." : "USB drive details are not available.";
+    item.className = "mb-3 usb-disk";
+    if (diskKnown(parts) && disks.size > 1) item.append(diskTitle(diskName));
+    for (const device of parts) item.append(usbVolume(device));
     list.append(item);
   }
-  for (const device of devices) {
-    const item = document.createElement("li");
-    item.className = "mb-2";
-    const head = document.createElement("div");
-    head.className = "d-flex flex-wrap gap-2 align-items-center";
-    const name = document.createElement("strong");
-    name.textContent = device.label || device.name;
-    const [label, kind] = USB_STATES[device.state] || [device.state, "secondary"];
-    head.append(
-      name,
-      document.createTextNode(`${formatBytes(device.size_bytes)} · ${device.fstype || "unknown file system"} · ${device.device}`),
-      badge(label, kind),
-    );
-    item.append(head);
-    const detail = document.createElement("div");
-    detail.className = "small text-body-secondary text-break";
-    if (device.state === "mounted" && device.mountpoint) detail.textContent = `Open it on the Files page (${device.mountpoint}).`;
-    else if (device.reason) detail.textContent = device.reason;
-    if (detail.textContent) item.append(detail);
-    list.append(item);
-  }
+  renderFormatList(removable, disks);
   const retry = document.getElementById("usb-retry");
   if (retry) retry.classList.toggle("d-none", !(status.available && status.removable_automount));
+}
+
+// One entry per physical disk, listing its partitions (volumes).
+function groupUsbDisks(devices) {
+  const disks = new Map();
+  for (const device of devices) {
+    const key = device.disk || device.name;
+    if (!disks.has(key)) disks.set(key, []);
+    disks.get(key).push(device);
+  }
+  return disks;
+}
+
+function emptyItem(text) {
+  const item = document.createElement("li");
+  item.className = "text-body-secondary small";
+  item.textContent = text;
+  return item;
+}
+
+function diskTitle(diskName) {
+  const title = document.createElement("div");
+  title.className = "text-body-secondary small mb-1";
+  title.textContent = `Disk ${diskName}`;
+  return title;
+}
+
+// The "Format drives" (danger zone) tab: only rendered with disks:format.
+function renderFormatList(removable, disks) {
+  const list = document.getElementById("format-list");
+  if (!list) return;
+  list.replaceChildren();
+  if (!disks.size) {
+    list.append(emptyItem(removable ? "No USB drive is plugged in." : "USB drive details are not available."));
+    return;
+  }
+  for (const [diskName, parts] of disks) {
+    const item = document.createElement("li");
+    item.className = "usb-disk format-disk";
+    const head = document.createElement("div");
+    head.className = "d-flex flex-wrap gap-2 align-items-center mb-1";
+    const title = document.createElement("strong");
+    title.textContent = `Disk ${diskName}`;
+    head.append(title);
+    if (diskKnown(parts)) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn btn-sm btn-outline-danger ms-auto";
+      button.textContent = "Format…";
+      button.addEventListener("click", () => openFormat(diskName, parts));
+      head.append(button);
+    } else {
+      const wait = document.createElement("span");
+      wait.className = "small text-body-secondary ms-auto";
+      wait.textContent = "Details not available — try again shortly";
+      head.append(wait);
+    }
+    item.append(head);
+    for (const device of parts) item.append(usbVolume(device));
+    list.append(item);
+  }
+}
+
+function setTabCount(key, count) {
+  const el = document.getElementById(`count-${key}`);
+  if (el) el.textContent = count === null || count === undefined ? "" : String(count);
+}
+
+function diskKnown(parts) {
+  return parts.every((device) => Boolean(device.disk));
+}
+
+function usbVolume(device) {
+  const row = document.createElement("div");
+  row.className = "mb-1";
+  const head = document.createElement("div");
+  head.className = "d-flex flex-wrap gap-2 align-items-center";
+  const name = document.createElement("strong");
+  name.textContent = device.label || device.name;
+  const [label, kind] = USB_STATES[device.state] || [device.state, "secondary"];
+  head.append(
+    name,
+    document.createTextNode(`${formatBytes(device.size_bytes)} · ${device.fstype || "unknown file system"} · ${device.device}`),
+    badge(label, kind),
+  );
+  row.append(head);
+  const detail = document.createElement("div");
+  detail.className = "small text-body-secondary text-break";
+  if (device.state === "mounted" && device.mountpoint) detail.textContent = `Open it on the Files page (${device.mountpoint}).`;
+  else if (device.reason) detail.textContent = device.reason;
+  if (detail.textContent) row.append(detail);
+  return row;
+}
+
+// --------------------------------------------------------------------------
+// Format a USB disk: preview → typed confirmation → erase (disks:format)
+// --------------------------------------------------------------------------
+
+const LABEL_RE = /^[A-Za-z0-9][A-Za-z0-9 _-]{0,10}$/;
+const formatState = { name: "", preview: null, busy: false };
+
+function formatEl(id) {
+  return document.getElementById(id);
+}
+
+function listItems(target, lines) {
+  target.replaceChildren();
+  for (const line of lines) {
+    const li = document.createElement("li");
+    li.textContent = line;
+    target.append(li);
+  }
+}
+
+function suggestLabel(parts) {
+  const label = parts.map((part) => part.label).find((value) => value && LABEL_RE.test(value));
+  return label || "USB";
+}
+
+function factRow(term, value) {
+  const dt = document.createElement("dt");
+  dt.className = "col-4 fw-normal text-body-secondary";
+  dt.textContent = term;
+  const dd = document.createElement("dd");
+  dd.className = "col-8 mb-1 text-break";
+  dd.textContent = value;
+  return [dt, dd];
+}
+
+function renderFormatPreview(preview) {
+  formatState.preview = preview;
+  const facts = formatEl("format-facts");
+  facts.replaceChildren(
+    ...factRow("Disk", `${preview.model || "USB disk"} · ${preview.device}`),
+    ...factRow("Size", formatBytes(preview.size_bytes)),
+    ...(preview.serial ? factRow("Serial", preview.serial) : []),
+    ...factRow("New format", `exFAT, one volume (${preview.partition_table === "gpt" ? "GPT" : "MBR"})`),
+  );
+  const erase = formatEl("format-erase");
+  erase.replaceChildren();
+  if (preview.partitions.length) {
+    const heading = document.createElement("div");
+    heading.className = "small fw-semibold";
+    heading.textContent = "Will be erased:";
+    const ul = document.createElement("ul");
+    ul.className = "small mb-0";
+    for (const part of preview.partitions) {
+      const li = document.createElement("li");
+      const bits = [part.label || part.name, formatBytes(part.size_bytes), part.fstype || "no file system"];
+      if (part.used_bytes != null) bits.push(`${formatBytes(part.used_bytes)} in use`);
+      li.textContent = `${bits.join(" · ")} (${part.device})`;
+      ul.append(li);
+    }
+    erase.append(heading, ul);
+  }
+  listItems(formatEl("format-blockers"), preview.blockers);
+  listItems(formatEl("format-warnings"), preview.warnings);
+  formatEl("format-confirm-group").classList.toggle("d-none", preview.blockers.length > 0);
+  updateFormatButton();
+}
+
+function updateFormatButton() {
+  const preview = formatState.preview;
+  const label = formatEl("format-label").value.trim();
+  const ready = Boolean(preview)
+    && !formatState.busy
+    && preview.blockers.length === 0
+    && (label === "" || LABEL_RE.test(label))
+    && formatEl("format-confirm").value.trim() === formatState.name;
+  formatEl("format-submit").disabled = !ready;
+  formatEl("format-label").classList.toggle("is-invalid", label !== "" && !LABEL_RE.test(label));
+}
+
+function setFormatError(message) {
+  const box = formatEl("format-error");
+  box.textContent = message || "";
+  box.classList.toggle("d-none", !message);
+}
+
+function setFormatBusy(busy) {
+  formatState.busy = busy;
+  formatEl("format-busy").classList.toggle("d-none", !busy);
+  for (const id of ["format-label", "format-confirm", "format-cancel", "format-close"]) {
+    formatEl(id).disabled = busy;
+  }
+  updateFormatButton();
+}
+
+async function fetchFormatPreview() {
+  return apiFetch(`/api/v1/disks/removable/${encodeURIComponent(formatState.name)}/format/preview`, {
+    method: "POST",
+    body: { label: formatEl("format-label").value.trim(), fstype: "exfat" },
+  });
+}
+
+async function openFormat(diskName, parts) {
+  formatState.name = diskName;
+  formatState.preview = null;
+  formatEl("format-modal-title").textContent = `Format USB drive ${diskName}`;
+  formatEl("format-confirm-name").textContent = diskName;
+  formatEl("format-label").value = suggestLabel(parts);
+  formatEl("format-confirm").value = "";
+  formatEl("format-facts").replaceChildren();
+  formatEl("format-erase").replaceChildren();
+  listItems(formatEl("format-blockers"), []);
+  listItems(formatEl("format-warnings"), []);
+  setFormatError("");
+  setFormatBusy(false);
+  bootstrap.Modal.getOrCreateInstance(formatEl("format-modal")).show();
+  try {
+    renderFormatPreview(await fetchFormatPreview());
+  } catch (error) {
+    setFormatError(error.message);
+  }
+}
+
+async function submitFormat(event) {
+  event.preventDefault();
+  if (formatEl("format-submit").disabled) return;
+  setFormatError("");
+  setFormatBusy(true);
+  try {
+    // Preview again so the confirmation is bound to the drive as it is now
+    // and to the name typed above.
+    const preview = await fetchFormatPreview();
+    renderFormatPreview(preview);
+    if (preview.blockers.length) {
+      setFormatBusy(false);
+      return;
+    }
+    const result = await apiFetch(`/api/v1/disks/removable/${encodeURIComponent(formatState.name)}/format`, {
+      method: "POST",
+      body: {
+        label: preview.label,
+        fstype: preview.fstype,
+        confirm: true,
+        confirm_name: formatEl("format-confirm").value.trim(),
+        intent: preview.intent,
+      },
+    });
+    setFormatBusy(false);
+    bootstrap.Modal.getOrCreateInstance(formatEl("format-modal")).hide();
+    const notice = document.getElementById("format-notice");
+    notice.textContent = result.message;
+    notice.classList.remove("d-none");
+    await refresh();
+  } catch (error) {
+    setFormatBusy(false);
+    setFormatError(error.message);
+  }
 }
 
 async function retryUsb() {
@@ -416,13 +649,44 @@ async function refresh() {
     renderDisks(disks);
     renderVolumes(volumes);
     renderRaid(raid.arrays);
+    setTabCount("disks", disks.length);
+    setTabCount("volumes", volumes.length);
+    setTabCount("raid", raid.arrays.length);
   } catch (error) {
     showError(`Could not load storage data: ${error.message}`);
   }
 }
 
+// --------------------------------------------------------------------------
+// Tabs: the selected tab lives in the URL hash (#usb, #disks, #volumes,
+// #raid, #format), so reloads, polling and deep links keep it.
+// --------------------------------------------------------------------------
+
+function tabFor(hash) {
+  const key = (hash || "").replace(/^#/, "");
+  const button = key ? document.querySelector(`#disks-tabs [data-hash="${CSS.escape(key)}"]`) : null;
+  return button || document.getElementById("tab-usb");
+}
+
+function showTab(hash) {
+  bootstrap.Tab.getOrCreateInstance(tabFor(hash)).show();
+}
+
+for (const button of document.querySelectorAll("#disks-tabs [data-bs-toggle='tab']")) {
+  button.addEventListener("shown.bs.tab", () => {
+    history.replaceState(null, "", `#${button.dataset.hash}`);
+  });
+}
+window.addEventListener("hashchange", () => showTab(window.location.hash));
+showTab(window.location.hash);
+
 document.getElementById("mount-preview-btn")?.addEventListener("click", previewMount);
 document.getElementById("usb-retry")?.addEventListener("click", retryUsb);
+if (document.getElementById("format-modal")) {
+  formatEl("format-form").addEventListener("submit", submitFormat);
+  formatEl("format-confirm").addEventListener("input", updateFormatButton);
+  formatEl("format-label").addEventListener("input", updateFormatButton);
+}
 refresh();
 // USB drives come and go: refresh while the page is visible and no dialog is open.
 window.setInterval(() => {

@@ -70,6 +70,28 @@ def _folder_dir(settings: Settings, library: MediaLibrary, folder: str) -> Path:
     return files.resolve_in_root(base, folder) if folder else base
 
 
+def _refuse_private(
+    session: Session,
+    settings: Settings,
+    library: MediaLibrary,
+    directory: Path,
+    *,
+    subtree: bool = False,
+) -> None:
+    """Phase 22: the gallery never opens or changes a private or shared
+    folder from the Files page (it shows as missing), nor a folder holding
+    one (renaming it would move them)."""
+    private = libraries.private_folders(session, settings, library)
+    if private is None:
+        return
+    if not private.can_read(private.rel_of(directory)):
+        raise NotFoundError("Folder not found")
+    if subtree and private.restricted_below(private.rel_of(directory)):
+        raise ConflictError(
+            "This folder holds private folders from the Files page; change it there instead"
+        )
+
+
 def _clean_new_name(name: str) -> str:
     value = files.sanitize_entry_name(name)
     if value.startswith("."):
@@ -112,11 +134,15 @@ def list_folders(
             info.cover_item_id = item_id
             info.cover_key = key
     directory = _folder_dir(settings, library, folder)
+    private = libraries.private_folders(session, settings, library)
     if directory.is_dir():
         with os.scandir(directory) as entries:
             for entry in entries:
-                if _is_listed_dir(entry) and entry.name not in found:
-                    found[entry.name] = FolderInfo(name=entry.name, path=_join(folder, entry.name))
+                if not _is_listed_dir(entry) or entry.name in found:
+                    continue
+                if private is not None and not private.can_read(private.rel_of(Path(entry.path))):
+                    continue  # Phase 22: a private folder from the Files page
+                found[entry.name] = FolderInfo(name=entry.name, path=_join(folder, entry.name))
     return sorted(found.values(), key=lambda info: info.name.lower())
 
 
@@ -133,6 +159,7 @@ def create_folder(
     parts = uploads.subfolder_parts(path, None)
     rel = "/".join(parts)
     directory = _folder_dir(settings, library, rel)
+    _refuse_private(session, settings, library, directory)
     if directory.exists():
         raise ConflictError("A folder or file with that name already exists", details={"path": rel})
     directory.mkdir(parents=True, mode=0o750)
@@ -172,6 +199,7 @@ def rename_folder(
 ) -> str:
     libraries.require_writable(library, actor)
     folder, directory = _existing_folder(settings, library, path)
+    _refuse_private(session, settings, library, directory, subtree=True)
     name = _clean_new_name(new_name)
     parent = folder.rsplit("/", 1)[0] if "/" in folder else ""
     new_folder = _join(parent, name)
@@ -216,6 +244,7 @@ def delete_folder(
     """Remove an empty folder (nothing indexed below it and nothing on disk)."""
     libraries.require_writable(library, actor)
     folder, directory = _existing_folder(settings, library, path)
+    _refuse_private(session, settings, library, directory, subtree=True)
     indexed = session.execute(
         select(MediaItem.id).where(
             and_(MediaItem.library_id == library.id, folder_clause(folder, recursive=True))
@@ -245,6 +274,7 @@ def move_items(
     """
     libraries.require_writable(library, actor)
     parts = uploads.subfolder_parts(folder, None) if clean_folder(folder) else []
+    _refuse_private(session, settings, library, _folder_dir(settings, library, "/".join(parts)))
     target = uploads.target_directory(settings, library, parts)
     base = libraries.library_path(settings, library)
     moved: list[dict[str, object]] = []

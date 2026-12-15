@@ -48,6 +48,7 @@ from app.models import (
     User,
 )
 from app.models.media import LIBRARY_SHARED
+from app.models.remote import LOCAL_USB
 from app.services import settings_service
 from app.services.backup import crypto
 from app.services.media.libraries import library_group_ids
@@ -181,8 +182,15 @@ def collect(
         {
             "name": job.name,
             "connection": connection_names.get(job.connection_id),
+            "local_kind": job.local_kind,
             "local_root": job.local_root,
             "local_path": job.local_path,
+            # A USB job's drive is recognised by the id in its marker file.
+            **(
+                {"local_drive_id": job.local_drive_id, "local_drive_label": job.local_drive_label}
+                if job.local_kind == LOCAL_USB
+                else {}
+            ),
             "remote_path": job.remote_path,
             "direction": job.direction,
             "conflict_policy": job.conflict_policy,

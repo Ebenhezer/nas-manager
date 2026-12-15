@@ -603,7 +603,11 @@ function emptyMessage() {
   const loc = state.location;
   if (activeFilterChips().some(([key]) => key !== "recursive")) return "No items match the filters.";
   if (loc.type === "favorites") return "No favorites yet. Star photos and videos to find them here.";
-  if (loc.type === "album") return "This album is empty. Select items and choose “Add to album”.";
+  if (loc.type === "album") {
+    return page.canWrite
+      ? "This album is empty. Drop photos or videos here to upload them, or select items and choose “Add to album”."
+      : "This album is empty. Select items and choose “Add to album”.";
+  }
   if (loc.type === "library" && locationIsWritable()) return "This folder is empty. Drop photos or videos here to upload them.";
   if (loc.type === "library") return "This folder is empty.";
   return page.canWrite ? "Nothing here yet. Drop photos or videos here to upload them." : "Nothing here yet.";
@@ -824,6 +828,11 @@ function backgroundMenuEntries() {
     entries.push(
       { label: "New folder", icon: "folderPlus", action: () => createFolder(loc.libraryId, loc.folder) },
       { label: "Upload here…", icon: "upload", action: () => document.getElementById("mx-upload-input").click() },
+      { divider: true },
+    );
+  } else if (loc.type === "album" && page.canWrite) {
+    entries.push(
+      { label: "Upload to this album…", icon: "upload", action: () => document.getElementById("mx-upload-input").click() },
       { divider: true },
     );
   }

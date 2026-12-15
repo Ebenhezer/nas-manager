@@ -53,6 +53,12 @@ DIRECTION_PULL = "pull"
 DIRECTION_BIDIRECTIONAL = "bidirectional"
 DIRECTIONS = (DIRECTION_PUSH, DIRECTION_PULL, DIRECTION_BIDIRECTIONAL)
 
+# Where a sync job's local folder lives (Phase 20): inside a configured file
+# root, or on a plugged-in USB drive recognised by its drive id marker.
+LOCAL_NAS = "nas"
+LOCAL_USB = "usb"
+LOCAL_KINDS = (LOCAL_NAS, LOCAL_USB)
+
 CONFLICT_KEEP_BOTH = "keep_both"
 CONFLICT_PREFER_LOCAL = "prefer_local"
 CONFLICT_PREFER_REMOTE = "prefer_remote"
@@ -132,8 +138,15 @@ class SyncJob(Base):
     connection_id: Mapped[int] = mapped_column(
         ForeignKey("remote_connections.id", ondelete="RESTRICT"), index=True, nullable=False
     )
+    local_kind: Mapped[str] = mapped_column(
+        String(8), nullable=False, default=LOCAL_NAS, server_default=LOCAL_NAS
+    )
+    # "" for a USB job: the drive is found by ``local_drive_id``, never by path.
     local_root: Mapped[str] = mapped_column(String(1024), nullable=False)
     local_path: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    local_drive_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # The drive's label when it was chosen; for display only.
+    local_drive_label: Mapped[str | None] = mapped_column(String(255), nullable=True)
     remote_path: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
     direction: Mapped[str] = mapped_column(String(16), nullable=False)
     conflict_policy: Mapped[str] = mapped_column(

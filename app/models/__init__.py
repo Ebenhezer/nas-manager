@@ -14,6 +14,7 @@ from app.models.backup import (
 from app.models.config_import import ConfigImportRun
 from app.models.file_change import FileChange
 from app.models.file_transfer import FileTransfer
+from app.models.folder_rule import FolderRule, FolderRuleGrant
 from app.models.group import Group
 from app.models.media import (
     MediaAlbum,
@@ -33,6 +34,7 @@ from app.models.monitoring import (
     MetricSample,
     MonitorCheck,
 )
+from app.models.protected_folder import ProtectedFolder, ProtectedFolderGrant
 from app.models.public_upload import PublicUploadFile, PublicUploadQuota
 from app.models.remote import (
     RemoteConnection,
@@ -65,6 +67,8 @@ __all__ = [
     "ConfigImportRun",
     "FileChange",
     "FileTransfer",
+    "FolderRule",
+    "FolderRuleGrant",
     "Group",
     "MediaAlbum",
     "MediaAlbumItem",
@@ -75,6 +79,8 @@ __all__ = [
     "MediaTranscode",
     "MetricSample",
     "MonitorCheck",
+    "ProtectedFolder",
+    "ProtectedFolderGrant",
     "PublicUploadFile",
     "PublicUploadQuota",
     "RemoteConnection",

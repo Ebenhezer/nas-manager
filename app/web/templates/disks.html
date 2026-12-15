@@ -7,84 +7,130 @@
 </div>
 <div id="error-banner" class="alert alert-danger d-none" role="alert"></div>
 
-<div class="card mb-4">
-  <div class="card-header d-flex align-items-center justify-content-between">
-    <span>USB drives</span>
-    <span class="d-flex flex-wrap gap-2 align-items-center">
-      <span class="small" id="usb-automount"></span>
-      {% if can('disks:write') %}<button type="button" class="btn btn-sm btn-outline-secondary d-none" id="usb-retry">Try again</button>{% endif %}
-    </span>
+<div id="disks-root" data-can-format="{{ 'true' if can('disks:format') else 'false' }}">
+<ul class="nav nav-tabs disks-tabs mb-3" id="disks-tabs" role="tablist">
+  <li class="nav-item" role="presentation">
+    <button class="nav-link active" id="tab-usb" data-bs-toggle="tab" data-bs-target="#pane-usb" type="button" role="tab" aria-controls="pane-usb" aria-selected="true" data-hash="usb">USB drives <span class="badge rounded-pill text-bg-secondary ms-1" id="count-usb"></span></button>
+  </li>
+  <li class="nav-item" role="presentation">
+    <button class="nav-link" id="tab-disks" data-bs-toggle="tab" data-bs-target="#pane-disks" type="button" role="tab" aria-controls="pane-disks" aria-selected="false" data-hash="disks">Physical disks <span class="badge rounded-pill text-bg-secondary ms-1" id="count-disks"></span></button>
+  </li>
+  <li class="nav-item" role="presentation">
+    <button class="nav-link" id="tab-volumes" data-bs-toggle="tab" data-bs-target="#pane-volumes" type="button" role="tab" aria-controls="pane-volumes" aria-selected="false" data-hash="volumes">Mounted volumes <span class="badge rounded-pill text-bg-secondary ms-1" id="count-volumes"></span></button>
+  </li>
+  <li class="nav-item" role="presentation">
+    <button class="nav-link" id="tab-raid" data-bs-toggle="tab" data-bs-target="#pane-raid" type="button" role="tab" aria-controls="pane-raid" aria-selected="false" data-hash="raid">RAID arrays <span class="badge rounded-pill text-bg-secondary ms-1" id="count-raid"></span></button>
+  </li>
+  {% if can('disks:format') %}
+  <li class="nav-item" role="presentation">
+    <button class="nav-link text-danger disks-tab-danger" id="tab-format" data-bs-toggle="tab" data-bs-target="#pane-format" type="button" role="tab" aria-controls="pane-format" aria-selected="false" data-hash="format">Format drives</button>
+  </li>
+  {% endif %}
+</ul>
+<div class="tab-content" id="disks-tab-content">
+  <div class="tab-pane fade show active" id="pane-usb" role="tabpanel" aria-labelledby="tab-usb" tabindex="0">
+    <div class="card">
+      <div class="card-header d-flex align-items-center justify-content-between">
+        <span>USB drives</span>
+        <span class="d-flex flex-wrap gap-2 align-items-center">
+          <span class="small" id="usb-automount"></span>
+          {% if can('disks:write') %}<button type="button" class="btn btn-sm btn-outline-secondary d-none" id="usb-retry">Try again</button>{% endif %}
+        </span>
+      </div>
+      <div class="card-body">
+        <p class="small text-body-secondary mb-3" id="usb-explainer">
+          A disk's files can only be opened once it is <em>mounted</em> (attached to a folder);
+          <em>unmounting</em> finishes writing and detaches it, like Windows' "Eject".
+          USB drives are handled automatically: they are mounted when plugged in and unmounted when removed.
+          Internal disks stay manual (see the Physical disks tab), so a data disk is never attached by accident.
+          {% if can('files:read') or can('removable:read') %}Open plugged-in drives on the <a href="/files">Files</a> page to copy files to and from them.{% endif %}
+        </p>
+        <ul class="list-unstyled mb-0" id="usb-list"></ul>
+      </div>
+    </div>
   </div>
-  <div class="card-body">
-    <p class="small text-body-secondary mb-3" id="usb-explainer">
-      A disk's files can only be opened once it is <em>mounted</em> (attached to a folder);
-      <em>unmounting</em> finishes writing and detaches it, like Windows' "Eject".
-      USB drives are handled automatically: they are mounted when plugged in and unmounted when removed.
-      Internal disks stay manual (below), so a data disk is never attached by accident.
-      {% if can('files:read') or can('removable:read') %}Open plugged-in drives on the <a href="/files">Files</a> page to copy files to and from them.{% endif %}
-    </p>
-    <ul class="list-unstyled mb-0" id="usb-list"></ul>
+  <div class="tab-pane fade" id="pane-disks" role="tabpanel" aria-labelledby="tab-disks" tabindex="0">
+    <div class="card">
+      <div class="card-header">Physical disks</div>
+      <div class="table-responsive">
+        <table class="table table-striped align-middle mb-0">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Model</th>
+              <th>Size</th>
+              <th>Transport</th>
+              <th>Rotational</th>
+              <th>Mount points</th>
+              {% if can('disks:write') %}<th class="text-end">Actions</th>{% endif %}
+            </tr>
+          </thead>
+          <tbody id="disks-body"></tbody>
+        </table>
+      </div>
+    </div>
   </div>
+  <div class="tab-pane fade" id="pane-volumes" role="tabpanel" aria-labelledby="tab-volumes" tabindex="0">
+    <div class="card">
+      <div class="card-header">Mounted volumes</div>
+      <div class="table-responsive">
+        <table class="table table-striped align-middle mb-0">
+          <thead>
+            <tr>
+              <th>Target</th>
+              <th>Source</th>
+              <th>Filesystem</th>
+              <th>Options</th>
+              <th>Used</th>
+              <th>Available</th>
+            </tr>
+          </thead>
+          <tbody id="volumes-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+  <div class="tab-pane fade" id="pane-raid" role="tabpanel" aria-labelledby="tab-raid" tabindex="0">
+    <div class="card">
+      <div class="card-header">RAID arrays</div>
+      <div class="table-responsive">
+        <table class="table table-striped align-middle mb-0">
+          <thead>
+            <tr>
+              <th>Array</th>
+              <th>Level</th>
+              <th>State</th>
+              <th>Size</th>
+              <th>Active / Total</th>
+              <th>Members</th>
+              <th>Sync</th>
+              {% if can('disks:write') %}<th class="text-end">Actions</th>{% endif %}
+            </tr>
+          </thead>
+          <tbody id="raid-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+  {% if can('disks:format') %}
+  <div class="tab-pane fade" id="pane-format" role="tabpanel" aria-labelledby="tab-format" tabindex="0">
+    <div class="alert alert-danger" role="alert">
+      <h2 class="h5 alert-heading mb-1">Danger zone</h2>
+      <p class="mb-1">Formatting <strong>erases everything</strong> on the drive. This cannot be undone.</p>
+      <p class="small mb-0">Only USB drives can be formatted here; they become one exFAT volume that Windows, macOS and Linux can read.
+        Each format shows what will be erased first and asks you to type the drive's name.
+        Internal disks are never formatted by NAS Manager.</p>
+    </div>
+    <div id="format-notice" class="alert alert-success d-none" role="status"></div>
+    <div class="card border-danger disks-danger-card">
+      <div class="card-header text-danger-emphasis bg-danger-subtle border-danger">USB drives that can be formatted</div>
+      <div class="card-body">
+        <ul class="list-unstyled mb-0" id="format-list"></ul>
+      </div>
+    </div>
+  </div>
+  {% endif %}
 </div>
-
-<div class="card mb-4">
-  <div class="card-header">Physical disks</div>
-  <div class="table-responsive">
-    <table class="table table-striped align-middle mb-0">
-      <thead>
-        <tr>
-          <th>Name</th>
-          <th>Model</th>
-          <th>Size</th>
-          <th>Transport</th>
-          <th>Rotational</th>
-          <th>Mount points</th>
-          {% if can('disks:write') %}<th class="text-end">Actions</th>{% endif %}
-        </tr>
-      </thead>
-      <tbody id="disks-body"></tbody>
-    </table>
-  </div>
-</div>
-
-<div class="card mb-4">
-  <div class="card-header">Mounted volumes</div>
-  <div class="table-responsive">
-    <table class="table table-striped align-middle mb-0">
-      <thead>
-        <tr>
-          <th>Target</th>
-          <th>Source</th>
-          <th>Filesystem</th>
-          <th>Options</th>
-          <th>Used</th>
-          <th>Available</th>
-        </tr>
-      </thead>
-      <tbody id="volumes-body"></tbody>
-    </table>
-  </div>
-</div>
-
-<div class="card mb-4">
-  <div class="card-header">RAID arrays</div>
-  <div class="table-responsive">
-    <table class="table table-striped align-middle mb-0">
-      <thead>
-        <tr>
-          <th>Array</th>
-          <th>Level</th>
-          <th>State</th>
-          <th>Size</th>
-          <th>Active / Total</th>
-          <th>Members</th>
-          <th>Sync</th>
-          {% if can('disks:write') %}<th class="text-end">Actions</th>{% endif %}
-        </tr>
-      </thead>
-      <tbody id="raid-body"></tbody>
-    </table>
-  </div>
 </div>
 
 <div class="modal fade" id="confirm-modal" tabindex="-1" aria-hidden="true">
@@ -147,6 +193,46 @@
     </div>
   </div>
 </div>
+{% if can('disks:format') %}
+<div class="modal fade" id="format-modal" tabindex="-1" aria-labelledby="format-modal-title" aria-hidden="true" data-bs-backdrop="static" data-bs-keyboard="false">
+  <div class="modal-dialog modal-dialog-centered">
+    <form class="modal-content" id="format-form" novalidate>
+      <div class="modal-header">
+        <h2 class="modal-title h5" id="format-modal-title">Format USB drive</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close" id="format-close"></button>
+      </div>
+      <div class="modal-body">
+        <p class="small text-body-secondary">
+          Erases the whole drive and creates one <strong>exFAT</strong> volume: it works on Windows, Mac and Linux,
+          with no 4&nbsp;GB file limit. The NAS mounts it again when it is ready.
+        </p>
+        <dl class="row small mb-2" id="format-facts"></dl>
+        <div class="mb-3">
+          <label class="form-label" for="format-label">Drive name</label>
+          <input class="form-control" id="format-label" maxlength="11" pattern="[A-Za-z0-9][A-Za-z0-9 _-]{0,10}" spellcheck="false" autocomplete="off" aria-describedby="format-label-help">
+          <div class="form-text" id="format-label-help">Up to 11 letters, digits, spaces, _ or -. Shown when the drive is plugged in.</div>
+        </div>
+        <div id="format-erase" class="mb-2"></div>
+        <ul id="format-blockers" class="small text-danger mb-2"></ul>
+        <ul id="format-warnings" class="small mb-3"></ul>
+        <div class="mb-1" id="format-confirm-group">
+          <label class="form-label" for="format-confirm">Type <strong id="format-confirm-name"></strong> to confirm</label>
+          <input class="form-control" id="format-confirm" spellcheck="false" autocomplete="off">
+        </div>
+        <div id="format-busy" class="d-none d-flex align-items-center gap-2 mt-3" role="status">
+          <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+          <span>Formatting… don't unplug the drive. This can take a few minutes.</span>
+        </div>
+        <div id="format-error" class="alert alert-danger d-none mt-3 mb-0" role="alert"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal" id="format-cancel">Cancel</button>
+        <button type="submit" class="btn btn-danger" id="format-submit" disabled>Erase and format</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endif %}
 {% endblock %}
 {% block scripts %}
 <script type="module" src="{{ url_for('static', path='js/disks.js') }}"></script>

@@ -120,10 +120,13 @@ def upload(
     *,
     path: str | None = None,
     taken_at: str | None = None,
+    album_id: int | None = None,
 ) -> dict[str, Any]:
     form: dict[str, str] = {}
     if path is not None:
         form["path"] = path
+    if album_id is not None:
+        form["album_id"] = str(album_id)
     if taken_at is not None:
         form["taken_at"] = taken_at
     response = client.post(

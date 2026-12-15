@@ -185,6 +185,74 @@ def test_upload_validation(
     assert not [p for p in folder.rglob("*") if p.is_file()]
 
 
+def _album(client: TestClient, name: str) -> dict[str, Any]:
+    response = client.post(f"{API}/albums", json={"name": name})
+    assert response.status_code == 201, response.text
+    body: dict[str, Any] = response.json()
+    return body
+
+
+def test_upload_into_an_album_stores_it_in_the_album_folder(
+    app: FastAPI, admin_client: TestClient
+) -> None:
+    album = _album(admin_client, "Holiday 2026")
+    first = upload(admin_client, "a.jpg", jpeg_bytes(), album_id=album["id"], path="ignored")
+    second = upload(admin_client, "b.jpg", jpeg_bytes(color=(9, 9, 9)), album_id=album["id"])
+    assert first["rel_path"] == "Albums/Holiday 2026/a.jpg"
+    assert second["rel_path"] == "Albums/Holiday 2026/b.jpg"
+    folder = app.state.settings.resolved_media_dir / "admin" / "Albums" / "Holiday 2026"
+    assert sorted(p.name for p in folder.iterdir()) == ["a.jpg", "b.jpg"]
+    detail = admin_client.get(f"{API}/albums/{album['id']}").json()
+    assert detail["item_ids"] == [first["id"], second["id"]]
+    assert detail["cover_item_id"] == first["id"]
+    assert len(_audit_events(app, "media.album_items_changed")) == 2
+
+    # Without an album, uploads still go to the dated folders.
+    plain = upload(admin_client, "c.jpg", jpeg_bytes(), taken_at="2020-01-02T00:00:00Z")
+    assert plain["rel_path"] == "2020/01/c.jpg"
+
+
+@pytest.mark.parametrize(
+    ("name", "folder"),
+    [
+        ("Trips/2026\\Cape", "Trips-2026-Cape"),
+        ("..hidden", "hidden"),
+        ("   ...   ", None),
+        ("///", None),
+    ],
+)
+def test_album_folder_names_are_safe(
+    app: FastAPI, admin_client: TestClient, name: str, folder: str | None
+) -> None:
+    album = _album(admin_client, name)
+    item = upload(admin_client, "x.jpg", jpeg_bytes(), album_id=album["id"])
+    expected = folder or f"Album {album['id']}"
+    assert item["rel_path"] == f"Albums/{expected}/x.jpg"
+
+
+def test_upload_into_another_users_album_is_refused(
+    app: FastAPI, admin: User, admin_client: TestClient
+) -> None:
+    album = _album(admin_client, "Mine")
+    create_user(app, admin, "bob", roles=["viewer"])
+    with user_client(app, "bob") as bob:
+        refused = bob.post(
+            f"{API}/upload",
+            files={"file": ("x.jpg", jpeg_bytes(), "image/jpeg")},
+            data={"album_id": str(album["id"])},
+        )
+        assert refused.status_code == 404
+        missing = bob.post(
+            f"{API}/upload",
+            files={"file": ("x.jpg", jpeg_bytes(), "image/jpeg")},
+            data={"album_id": "999999"},
+        )
+        assert missing.status_code == 404
+    bob_folder = app.state.settings.resolved_media_dir / "bob"
+    assert not bob_folder.exists() or not [p for p in bob_folder.rglob("*") if p.is_file()]
+    assert admin_client.get(f"{API}/albums/{album['id']}").json()["item_ids"] == []
+
+
 def test_upload_of_non_image_bytes_is_kept_but_has_no_thumbnail(admin_client: TestClient) -> None:
     item = upload(admin_client, "fake.jpg", b"not really a jpeg")
     assert item["thumb_state"] == "failed"

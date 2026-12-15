@@ -68,7 +68,13 @@ from app.models import (
 )
 from app.models.config_import import IMPORT_APPLIED, IMPORT_ROLLED_BACK, ConfigImportRun
 from app.models.media import LIBRARY_SHARED, SCAN_QUEUED
-from app.models.remote import PROVIDERS, RUN_ACTIVE_STATES
+from app.models.remote import (
+    LOCAL_KINDS,
+    LOCAL_NAS,
+    LOCAL_USB,
+    PROVIDERS,
+    RUN_ACTIVE_STATES,
+)
 from app.services import audit, remote_sync, remotes, samba
 from app.services.backup import jobs as backup_jobs
 from app.services.backup import sources
@@ -514,16 +520,54 @@ def _connection_id(session: Session, name: Any, *, what: str) -> int:
     return int(row.id)
 
 
+_DRIVE_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+
+
+def _sync_job_location(ctx: Context, item: dict[str, Any], name: str) -> dict[str, Any]:
+    """The job's local destination. A USB job keeps its drive id: the drive
+    need not be plugged in now, and runs wait for it (they fail until then)."""
+    kind = _text(item, "local_kind", default=LOCAL_NAS, limit=8)
+    if kind == LOCAL_NAS:
+        target = remote_sync._clean_local(
+            ctx.settings,
+            kind=LOCAL_NAS,
+            local_root=_text(item, "local_root", limit=1024),
+            local_path=_text(item, "local_path", default=""),
+        )
+        return {
+            "local_kind": LOCAL_NAS,
+            "local_root": target.root,
+            "local_path": target.path,
+            "local_drive_id": None,
+            "local_drive_label": None,
+        }
+    if kind != LOCAL_USB:
+        raise BadRequestError(f"'local_kind' must be one of {', '.join(LOCAL_KINDS)}")
+    ident = _text(item, "local_drive_id", limit=32)
+    if not _DRIVE_ID_RE.fullmatch(ident):
+        raise BadRequestError("'local_drive_id' must be 32 lowercase hex characters")
+    label = _opt_text(item, "local_drive_label", limit=255)
+    path = remote_sync.clean_drive_path(_text(item, "local_path", default=""))
+    ctx.plan.warn(
+        f"Sync job '{name}' writes to USB drive '{label or 'USB drive'}'; "
+        "it runs only while that drive is plugged in."
+    )
+    return {
+        "local_kind": LOCAL_USB,
+        "local_root": "",
+        "local_path": path,
+        "local_drive_id": ident,
+        "local_drive_label": label,
+    }
+
+
 def _import_sync_job(ctx: Context, item: dict[str, Any], key: str) -> None:
     name = remote_sync._clean_name(key)
     connection_id = _connection_id(ctx.session, item.get("connection"), what="connection")
-    root, local_path = remote_sync._clean_local(
-        ctx.settings, _text(item, "local_root", limit=1024), _text(item, "local_path", default="")
-    )
+    location = _sync_job_location(ctx, item, name)
     values: dict[str, Any] = {
         "connection_id": connection_id,
-        "local_root": root,
-        "local_path": local_path,
+        **location,
         "remote_path": normalize_remote_path(_text(item, "remote_path", default="")),
         "direction": _text(item, "direction", limit=16),
         "conflict_policy": _text(item, "conflict_policy", default="keep_both", limit=16),
@@ -546,7 +590,15 @@ def _import_sync_job(ctx: Context, item: dict[str, Any], key: str) -> None:
         ctx.session.flush()
         ctx.plan.record("sync_jobs", "create", name)
         return
-    target = {"connection_id", "local_root", "local_path", "remote_path", "direction"}
+    target = {
+        "connection_id",
+        "local_kind",
+        "local_root",
+        "local_path",
+        "local_drive_id",
+        "remote_path",
+        "direction",
+    }
     target_changed = any(getattr(job, k) != values[k] for k in target)
     if target_changed and remote_sync.active_run(ctx.session, job.id) is not None:
         raise ConflictError("The sync job has an active run")

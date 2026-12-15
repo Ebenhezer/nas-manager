@@ -179,6 +179,54 @@ class Settings(BaseSettings):
     # checked before the body is read, in-process sliding window. 0 disables.
     public_upload_rate_max_requests: int = Field(default=30, ge=0, le=100_000)
     public_upload_rate_window_seconds: int = Field(default=300, ge=10, le=86400)
+    # Phase 18: the drop folder may live on a USB drive or NAS folder chosen
+    # in Settings. Uploads are refused (507) when they would leave less than
+    # this much free space on that drive.
+    public_upload_min_free_bytes: int = Field(default=_GIB, ge=0)
+
+    # ------------------------------------------------------------------
+    # Public share folder (Phase 17). The read-only opposite of the drop
+    # folder: users holding public_share:write fill it from the File manager
+    # and anyone with the link may browse and download it at /public — no
+    # account. Off until enabled here or on the Settings page. Folder ZIP
+    # downloads are capped, and list/ZIP requests are rate limited per IP.
+    # ------------------------------------------------------------------
+    public_share_dir: Path | None = None
+    public_share_enabled: bool = False
+    public_share_zip_max_bytes: int = Field(default=2 * _GIB, ge=1024)
+    public_share_zip_max_files: int = Field(default=5000, ge=1, le=1_000_000)
+    public_share_rate_max_requests: int = Field(default=120, ge=0, le=100_000)
+    public_share_rate_window_seconds: int = Field(default=60, ge=10, le=86400)
+
+    # ------------------------------------------------------------------
+    # Protected folders (Phase 19): top-level folders of the public share
+    # that open only with an access code. Inside an unlocked folder a
+    # visitor has full control (browse, download, upload, new folder,
+    # rename, delete). Off until enabled here or on the Settings page;
+    # letting visitors create their own folders is a second switch. Every
+    # limit below exists because strangers get write access.
+    # ------------------------------------------------------------------
+    public_protected_enabled: bool = False
+    public_protected_visitor_create: bool = False
+    public_protected_max_folders: int = Field(default=100, ge=0, le=100_000)
+    public_protected_create_per_ip: int = Field(default=3, ge=0, le=10_000)
+    public_protected_create_window_seconds: int = Field(default=86400, ge=60, le=30 * 86400)
+    public_protected_quota_bytes: int = Field(default=2 * _GIB, ge=1024)
+    public_protected_total_bytes: int = Field(default=20 * _GIB, ge=1024)
+    public_protected_max_file_bytes: int = Field(default=_GIB, ge=1024)
+    # Visitor-created folders nobody has opened for this many days are
+    # removed with their files. 0 keeps them forever; staff folders never
+    # expire.
+    public_protected_idle_days: int = Field(default=30, ge=0, le=3650)
+    public_protected_code_min_length: int = Field(default=6, ge=4, le=128)
+    public_protected_grant_seconds: int = Field(default=12 * 3600, ge=60, le=30 * 86400)
+    # Unlock attempts per client address (sliding window, in-process) and a
+    # persistent per-folder lockout after repeated failures from anywhere.
+    public_protected_unlock_max_attempts: int = Field(default=10, ge=1, le=10_000)
+    public_protected_unlock_window_seconds: int = Field(default=900, ge=10, le=86400)
+    public_protected_lockout_failures: int = Field(default=20, ge=1, le=100_000)
+    public_protected_lockout_seconds: int = Field(default=900, ge=10, le=86400)
+    public_protected_grant_cookie_name: str = "nas_public_grant"
 
     # ------------------------------------------------------------------
     # API tokens and mobile clients (Phase 6). Tokens are personal,
@@ -326,6 +374,7 @@ class Settings(BaseSettings):
         "samba_config_path",
         "samba_backup_dir",
         "public_upload_dir",
+        "public_share_dir",
         "helper_socket",
         "credentials_key_file",
         "media_dir",
@@ -413,6 +462,28 @@ class Settings(BaseSettings):
             raise ValueError("NAS_ARGON2_MEMORY_COST must be at least 8 * NAS_ARGON2_PARALLELISM")
         return self
 
+    @model_validator(mode="after")
+    def _check_public_share_dir(self) -> Self:
+        """The public share must not overlap private data: anything under it is
+        world-readable, so the drop folder, file roots, media, backups and the
+        secrets must stay outside it, and it must not contain the data dir."""
+        share = self.resolved_public_share_dir
+        private = [
+            self.resolved_public_upload_dir,
+            self.resolved_credentials_key_file.parent,
+            self.resolved_media_dir,
+            *self.resolved_file_roots,
+            *self.resolved_backup_local_roots,
+        ]
+        for path in private:
+            if share == path or share.is_relative_to(path) or path.is_relative_to(share):
+                raise ValueError(
+                    f"NAS_PUBLIC_SHARE_DIR must not overlap a private directory: {path}"
+                )
+        if self.data_dir.is_relative_to(share):
+            raise ValueError("NAS_PUBLIC_SHARE_DIR must not contain NAS_DATA_DIR")
+        return self
+
     @property
     def resolved_log_dir(self) -> Path:
         return self.log_dir if self.log_dir is not None else self.data_dir / "logs"
@@ -439,6 +510,13 @@ class Settings(BaseSettings):
             self.public_upload_dir
             if self.public_upload_dir is not None
             else self.data_dir / "uploads"
+        )
+
+    @property
+    def resolved_public_share_dir(self) -> Path:
+        """The read-only public share (Phase 17); anything in it is public."""
+        return (
+            self.public_share_dir if self.public_share_dir is not None else self.data_dir / "public"
         )
 
     @property
@@ -514,6 +592,7 @@ class Settings(BaseSettings):
             # the operator's responsibility and are never auto-created.
             (self.data_dir / "files").mkdir(parents=True, exist_ok=True, mode=0o750)
         self.resolved_public_upload_dir.mkdir(parents=True, exist_ok=True, mode=0o750)
+        self.resolved_public_share_dir.mkdir(parents=True, exist_ok=True, mode=0o750)
         self.resolved_credentials_key_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.resolved_media_dir.mkdir(parents=True, exist_ok=True, mode=0o750)
         self.resolved_media_cache_dir.mkdir(parents=True, exist_ok=True, mode=0o750)

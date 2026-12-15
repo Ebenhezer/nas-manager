@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
 
@@ -10,7 +12,7 @@ from app.api.v1.deps import CurrentUser, require_permission
 from app.core.config import Settings
 from app.db.dependencies import get_db
 from app.schemas.sync import FileChangeOut, ServerInfo, ServerLimits, SyncChanges, SyncCursor
-from app.services import files, sync
+from app.services import files, folder_access, sync
 from app.services.media import transcode
 
 router = APIRouter(prefix="/sync", tags=["sync"])
@@ -55,12 +57,22 @@ def get_changes(
     settings: Settings = request.app.state.settings
     managed_root = str(files.resolve_root(settings, root))
     page = sync.changes_since(db, root=managed_root, cursor=cursor, limit=limit)
+    # Phase 22: changes inside folders the caller can't open are left out.
+    scope = folder_access.scope_for(
+        db, settings, user=current.user, permissions=current.permissions, root=Path(managed_root)
+    )
+    visible = [
+        row
+        for row in page.changes
+        if scope.can_read(folder_access.normalize(row.path))
+        and (row.old_path is None or scope.can_read(folder_access.normalize(row.old_path)))
+    ]
     return SyncChanges(
         root=managed_root,
         cursor=page.cursor,
         has_more=page.has_more,
         reset=page.reset,
-        changes=[FileChangeOut.model_validate(row) for row in page.changes],
+        changes=[FileChangeOut.model_validate(row) for row in visible],
     )
 
 

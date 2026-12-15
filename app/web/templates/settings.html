@@ -39,6 +39,137 @@
         quotas and cleanup are managed on the <a href="/uploads">Uploads</a> page.
       </div>
     </div>
+    <hr>
+    <div class="public-location" data-feature="upload" data-default-folder="Public uploads"
+         data-can-write="{{ 'true' if can('settings:write') else 'false' }}">
+      <div class="fw-semibold mb-2">Location</div>
+      <div class="row g-2 align-items-end">
+        <div class="col-12 col-md-5">
+          <label class="form-label small mb-1" for="loc-upload-kind">Store on</label>
+          <select class="form-select form-select-sm" id="loc-upload-kind"></select>
+        </div>
+        <div class="col-12 col-md-5">
+          <label class="form-label small mb-1" for="loc-upload-folder">Folder</label>
+          <input class="form-control form-control-sm" id="loc-upload-folder" maxlength="1024" placeholder="Public uploads">
+        </div>
+        <div class="col-12 col-md-2 d-grid">
+          <button type="button" class="btn btn-sm btn-primary" id="loc-upload-save">Save</button>
+        </div>
+      </div>
+      <div class="small mt-2" id="loc-upload-status" role="status">Loading&hellip;</div>
+      <div class="form-text">Internal keeps uploads on the system disk. On a USB drive or NAS folder, uploads are stored as <code>&lt;folder&gt;/&lt;date&gt;/&lt;name&gt;</code>. While that drive is unplugged, uploads are refused (nothing is written to the system disk instead); plug the same drive back in and they resume. A USB drive is recognised by a hidden marker file in the folder, so it may be relabelled or plugged into another port.</div>
+    </div>
+  </div>
+</div>
+<div class="card mt-3">
+  <div class="card-header">Public share folder</div>
+  <div class="card-body">
+    <div class="form-check form-switch">
+      <input class="form-check-input" type="checkbox" id="public-share-enabled"
+             {% if not can('settings:write') %}disabled{% endif %}>
+      <label class="form-check-label" for="public-share-enabled">
+        Share the public folder
+      </label>
+      <div class="form-text">
+        When on, anyone with the link can browse and download the <strong>Public</strong>
+        folder at <a href="/public">/public</a> without logging in (read-only; whole folders
+        download as a ZIP). Fill it from the <a href="/files">File manager</a> with the
+        <code>public_share:write</code> permission. This runtime switch overrides
+        <code>NAS_PUBLIC_SHARE_ENABLED</code> once flipped. Defaults to off.
+      </div>
+    </div>
+    <hr>
+    <div class="public-location" data-feature="share" data-default-folder="Public share"
+         data-can-write="{{ 'true' if can('settings:write') else 'false' }}">
+      <div class="fw-semibold mb-2">Location</div>
+      <div class="row g-2 align-items-end">
+        <div class="col-12 col-md-5">
+          <label class="form-label small mb-1" for="loc-share-kind">Store on</label>
+          <select class="form-select form-select-sm" id="loc-share-kind"></select>
+        </div>
+        <div class="col-12 col-md-5">
+          <label class="form-label small mb-1" for="loc-share-folder">Folder</label>
+          <input class="form-control form-control-sm" id="loc-share-folder" maxlength="1024" placeholder="Public share">
+        </div>
+        <div class="col-12 col-md-2 d-grid">
+          <button type="button" class="btn btn-sm btn-primary" id="loc-share-save">Save</button>
+        </div>
+      </div>
+      <div class="small mt-2" id="loc-share-status" role="status">Loading&hellip;</div>
+      <div class="form-text">Anything in this folder is public while sharing is on. On a USB drive, leave the folder empty to share the whole drive. While the drive is unplugged, <code>/public</code> shows that nothing is shared. The share and the upload folder must be separate folders.</div>
+    </div>
+  </div>
+</div>
+<div class="card mt-3">
+  <div class="card-header">Protected folders</div>
+  <div class="card-body">
+    <div class="form-check form-switch">
+      <input class="form-check-input" type="checkbox" id="public-protected-enabled"
+             {% if not can('settings:write') %}disabled{% endif %}>
+      <label class="form-check-label" for="public-protected-enabled">
+        Offer protected folders on the public share
+      </label>
+      <div class="form-text">
+        A protected folder sits at the top of the public share and opens only with its access
+        code. Anyone with the code gets <strong>full control</strong> inside it: browse,
+        download, upload, rename and delete. Visitors see protected folders with a lock at
+        <a href="/public">/public</a>. Turning this off hides them; it never makes their files
+        public. Needs the public share to be on.
+      </div>
+    </div>
+    <div class="form-check form-switch mt-2">
+      <input class="form-check-input" type="checkbox" id="public-protected-visitor-create"
+             {% if not can('settings:write') %}disabled{% endif %}>
+      <label class="form-check-label" for="public-protected-visitor-create">
+        Let visitors create their own protected folders
+      </label>
+      <div class="form-text">
+        Anyone who can reach <code>/public</code> may then create a folder and choose its code.
+        Each address may create only a few, each folder has a quota, and folders nobody opens
+        for a while are removed (see <code>NAS_PUBLIC_PROTECTED_*</code>). Leave this off unless
+        you trust the network the share is reachable from.
+      </div>
+    </div>
+    {% if can('public_share:protect') %}
+    <hr>
+    <form class="row g-2 align-items-end" id="pf-create" autocomplete="off">
+      <div class="col-12 col-md-4">
+        <label class="form-label small mb-1" for="pf-name">Folder name</label>
+        <input class="form-control form-control-sm" id="pf-name" maxlength="255" required>
+      </div>
+      <div class="col-12 col-md-3">
+        <label class="form-label small mb-1" for="pf-code">Access code</label>
+        <input class="form-control form-control-sm" id="pf-code" type="password" autocomplete="new-password" required>
+      </div>
+      <div class="col-12 col-md-3">
+        <div class="form-check mb-1">
+          <input class="form-check-input" type="checkbox" id="pf-existing">
+          <label class="form-check-label small" for="pf-existing">Protect an existing folder</label>
+        </div>
+      </div>
+      <div class="col-12 col-md-2 d-grid">
+        <button type="submit" class="btn btn-sm btn-primary" id="pf-create-submit">Protect</button>
+      </div>
+    </form>
+    <div class="d-flex align-items-center justify-content-between mt-3 mb-2">
+      <div class="small text-body-secondary" id="pf-summary" role="status">Loading&hellip;</div>
+      <button type="button" class="btn btn-sm btn-outline-secondary" id="pf-sweep" title="Remove visitor folders nobody has opened for too long and recount usage">Clean up now</button>
+    </div>
+    <div class="table-responsive">
+      <table class="table table-sm align-middle mb-0">
+        <thead>
+          <tr>
+            <th scope="col">Folder</th>
+            <th scope="col">Made by</th>
+            <th scope="col" class="text-end">Used / quota</th>
+            <th scope="col">Last opened</th>
+            <th scope="col" class="text-end"><span class="visually-hidden">Actions</span></th>
+          </tr>
+        </thead>
+        <tbody id="pf-body"></tbody>
+      </table>
+    </div>
+    {% endif %}
   </div>
 </div>
 {% endblock %}

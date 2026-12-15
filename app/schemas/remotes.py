@@ -7,7 +7,7 @@ output shape: responses only say which secret fields are set.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -83,7 +83,12 @@ class OAuthStart(BaseModel):
 class SyncJobCreate(BaseModel):
     name: str = Field(min_length=1, max_length=64)
     connection_id: int = Field(ge=1)
-    local_root: str = Field(min_length=1, max_length=1024)
+    # "nas": ``local_root`` is a configured file root. "usb": ``drive_root``
+    # is a plugged-in drive's mount folder (from /files/locations); the job
+    # then remembers the drive itself, not that folder.
+    local_kind: Literal["nas", "usb"] = "nas"
+    local_root: str | None = Field(default=None, min_length=1, max_length=1024)
+    drive_root: str | None = Field(default=None, min_length=1, max_length=1024)
     local_path: str = Field(default="", max_length=4096)
     remote_path: str = Field(default="", max_length=4096)
     direction: str
@@ -98,7 +103,9 @@ class SyncJobCreate(BaseModel):
 class SyncJobUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=64)
     connection_id: int | None = Field(default=None, ge=1)
+    local_kind: Literal["nas", "usb"] | None = None
     local_root: str | None = Field(default=None, min_length=1, max_length=1024)
+    drive_root: str | None = Field(default=None, min_length=1, max_length=1024)
     local_path: str | None = Field(default=None, max_length=4096)
     remote_path: str | None = Field(default=None, max_length=4096)
     direction: str | None = None
@@ -116,8 +123,15 @@ class SyncJobOut(BaseModel):
     id: int
     name: str
     connection_id: int
+    local_kind: str
     local_root: str
     local_path: str
+    local_drive_label: str | None
+    # Whether the local folder can be reached now (a USB job's drive is
+    # plugged in), and where it is in words.
+    local_available: bool = True
+    local_description: str = ""
+    local_drive_root: str | None = None
     remote_path: str
     direction: str
     conflict_policy: str

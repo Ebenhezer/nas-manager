@@ -17,6 +17,8 @@ from __future__ import annotations
 import logging
 import re
 import threading
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -36,7 +38,10 @@ from app.models.remote import (
     DELETE_IGNORE,
     DELETE_POLICIES,
     DIRECTION_BIDIRECTIONAL,
+    DIRECTION_PUSH,
     DIRECTIONS,
+    LOCAL_NAS,
+    LOCAL_USB,
     RUN_ACTIVE_STATES,
     RUN_CANCELLED,
     RUN_FAILED,
@@ -47,7 +52,7 @@ from app.models.remote import (
     TRIGGER_MANUAL,
     TRIGGER_SCHEDULE,
 )
-from app.services import audit, files, remotes, settings_service
+from app.services import audit, files, remotes, removable, settings_service
 from app.services.remote.base import RemoteProvider, WalkResult, normalize_remote_path
 from app.services.sync_engine import (
     OP_ARCHIVE_LOCAL,
@@ -120,15 +125,144 @@ def _clean_excludes(patterns: list[str]) -> list[str]:
     return cleaned
 
 
-def _clean_local(settings: Settings, root_str: str, rel_path: str) -> tuple[str, str]:
-    root = files.resolve_root(settings, root_str)
-    target = files.resolve_in_root(root, rel_path)
+@dataclass(frozen=True)
+class LocalTarget:
+    """A validated local destination. A USB target keeps ``root`` empty: the
+    drive is found by ``drive_id`` at run time, never by its mount folder."""
+
+    kind: str
+    root: str
+    path: str
+    drive_id: str | None = None
+    drive_label: str | None = None
+
+
+def _existing_dir(base: Path, rel_path: str) -> str:
+    target = files.resolve_in_root(base, rel_path)
     if not target.is_dir():
         raise BadRequestError(
             "Local path must be an existing directory", details={"path": rel_path}
         )
-    rel = target.relative_to(root).as_posix()
-    return str(root), "" if rel == "." else rel
+    rel = target.relative_to(base.resolve(strict=False)).as_posix()
+    return "" if rel == "." else rel
+
+
+def clean_drive_path(rel_path: str) -> str:
+    """A folder inside a USB drive, checked without the drive (an import):
+    relative, no ``..``, no control characters. It is resolved again inside
+    the drive on every run."""
+    if "\x00" in rel_path or any(ord(c) < 32 for c in rel_path):
+        raise BadRequestError("Local path contains control characters")
+    parts = [part for part in rel_path.replace("\\", "/").split("/") if part not in ("", ".")]
+    if rel_path.startswith("/") or ".." in parts:
+        raise BadRequestError("Local path must be relative and stay inside the drive")
+    return "/".join(parts)
+
+
+def _clean_local(
+    settings: Settings,
+    *,
+    kind: str,
+    local_root: str | None,
+    local_path: str,
+    drive_root: str | None = None,
+    drive_id: str | None = None,
+) -> LocalTarget:
+    """Validate a destination: a folder in a file root, or in a plugged-in USB
+    drive (named by its current mount folder ``drive_root``, or by
+    ``drive_id`` when the job keeps its drive)."""
+    if kind == LOCAL_NAS:
+        if not local_root:
+            raise BadRequestError("Choose a local root")
+        root = files.resolve_root(settings, local_root)
+        return LocalTarget(LOCAL_NAS, str(root), _existing_dir(root, local_path))
+    if kind == LOCAL_USB:
+        if drive_root:
+            drive = removable.find_drive(settings, drive_root)
+        else:
+            drive = removable.find_drive_by_id(settings, drive_id)
+        if drive is None:
+            raise NotFoundError(
+                "That USB drive is not connected", details={"drive_root": drive_root}
+            )
+        path = _existing_dir(Path(drive.root), local_path)
+        ident = removable.ensure_drive_id(drive)
+        return LocalTarget(LOCAL_USB, "", path, ident, drive.label)
+    raise BadRequestError("Unknown local location", details={"local_kind": kind})
+
+
+def _apply_local(job: SyncJob, target: LocalTarget) -> None:
+    job.local_kind = target.kind
+    job.local_root = target.root
+    job.local_path = target.path
+    job.local_drive_id = target.drive_id
+    job.local_drive_label = target.drive_label
+
+
+def _drive_label(job: SyncJob) -> str:
+    return job.local_drive_label or "USB drive"
+
+
+def _check_drive_writable(settings: Settings, job: SyncJob) -> None:
+    """Only a push job (NAS to remote) may use a read-only drive."""
+    if job.local_kind != LOCAL_USB or job.direction == DIRECTION_PUSH:
+        return
+    drive = removable.find_drive_by_id(settings, job.local_drive_id)
+    if drive is not None and not drive.writable:
+        raise BadRequestError(
+            f"USB drive '{_drive_label(job)}' is read-only; only a push job can use it"
+        )
+
+
+def resolve_local(settings: Settings, job: SyncJob) -> tuple[Path, Path]:
+    """``(root, folder)`` a run syncs, or an error when it is unavailable.
+
+    A USB job's drive must be plugged in: its mount folder is never used
+    without the drive behind it, so nothing lands on the system disk."""
+    if job.local_kind == LOCAL_USB:
+        drive = removable.find_drive_by_id(settings, job.local_drive_id)
+        if drive is None:
+            raise BadRequestError(
+                f"USB drive '{_drive_label(job)}' is not connected; plug it in and run again"
+            )
+        if job.direction != DIRECTION_PUSH and not drive.writable:
+            raise BadRequestError(f"USB drive '{_drive_label(job)}' is read-only")
+        root = Path(drive.root).resolve(strict=False)
+    else:
+        root = files.resolve_root(settings, job.local_root)
+    local_base = files.resolve_in_root(root, job.local_path)
+    if not local_base.is_dir():
+        raise BadRequestError("The job's local directory no longer exists")
+    return root, local_base
+
+
+@dataclass(frozen=True)
+class LocalStatus:
+    available: bool
+    description: str
+    # A USB job's drive's current mount folder, while it is plugged in.
+    drive_root: str | None = None
+
+
+def local_status(settings: Settings, job: SyncJob) -> LocalStatus:
+    """Whether the job's local folder can be reached now, and where it is."""
+    if job.local_kind == LOCAL_USB:
+        where = f"USB: {_drive_label(job)}"
+        description = f"{where} / {job.local_path}" if job.local_path else where
+        drive = removable.find_drive_by_id(settings, job.local_drive_id)
+        if drive is None:
+            return LocalStatus(False, description + " (not connected)")
+        try:
+            resolve_local(settings, job)
+        except AppError:
+            return LocalStatus(False, description, drive.root)
+        return LocalStatus(True, description, drive.root)
+    description = f"{job.local_root}/{job.local_path}" if job.local_path else job.local_root
+    try:
+        resolve_local(settings, job)
+    except AppError:
+        return LocalStatus(False, description)
+    return LocalStatus(True, description)
 
 
 def risks(job: SyncJob, *, was_enabled: bool) -> list[str]:
@@ -194,8 +328,11 @@ def _job_details(job: SyncJob) -> dict[str, Any]:
     return {
         "name": job.name,
         "connection_id": job.connection_id,
+        "local_kind": job.local_kind,
         "local_root": job.local_root,
         "local_path": job.local_path,
+        "local_drive_id": job.local_drive_id,
+        "local_drive_label": job.local_drive_label,
         "remote_path": job.remote_path,
         "direction": job.direction,
         "conflict_policy": job.conflict_policy,
@@ -218,8 +355,12 @@ def create_job(
     name = _clean_name(str(values["name"]))
     _ensure_unique(session, name)
     remotes.get_connection_or_404(session, int(values["connection_id"]))
-    root, local_path = _clean_local(
-        settings, str(values["local_root"]), values.get("local_path", "")
+    target = _clean_local(
+        settings,
+        kind=str(values.get("local_kind") or LOCAL_NAS),
+        local_root=values.get("local_root"),
+        local_path=str(values.get("local_path") or ""),
+        drive_root=values.get("drive_root"),
     )
     direction = str(values["direction"])
     conflict_policy = str(values.get("conflict_policy") or CONFLICT_KEEP_BOTH)
@@ -228,8 +369,7 @@ def create_job(
     job = SyncJob(
         name=name,
         connection_id=int(values["connection_id"]),
-        local_root=root,
-        local_path=local_path,
+        local_root=target.root,
         remote_path=normalize_remote_path(str(values.get("remote_path") or "")),
         direction=direction,
         conflict_policy=conflict_policy,
@@ -238,6 +378,8 @@ def create_job(
         enabled=bool(values.get("enabled", False)),
         created_by=actor.id,
     )
+    _apply_local(job, target)
+    _check_drive_writable(settings, job)
     job.exclude_patterns = _clean_excludes(list(values.get("exclude_patterns") or []))
     _require_confirmation(risks(job, was_enabled=False), confirm)
     _reschedule(job, utcnow_naive())
@@ -280,11 +422,23 @@ def update_job(
     if values.get("connection_id") is not None:
         remotes.get_connection_or_404(session, int(values["connection_id"]))
         job.connection_id = int(values["connection_id"])
-    if values.get("local_root") is not None or values.get("local_path") is not None:
-        job.local_root, job.local_path = _clean_local(
-            settings,
-            str(values.get("local_root") or job.local_root),
-            str(values["local_path"] if values.get("local_path") is not None else job.local_path),
+    location_keys = ("local_kind", "local_root", "local_path", "drive_root")
+    if any(values.get(key) is not None for key in location_keys):
+        kind = str(values.get("local_kind") or job.local_kind)
+        same_kind = kind == job.local_kind
+        path = values.get("local_path")
+        if path is None:
+            path = job.local_path if same_kind else ""
+        _apply_local(
+            job,
+            _clean_local(
+                settings,
+                kind=kind,
+                local_root=values.get("local_root") or (job.local_root if same_kind else None),
+                local_path=str(path),
+                drive_root=values.get("drive_root"),
+                drive_id=job.local_drive_id if same_kind else None,
+            ),
         )
     if values.get("remote_path") is not None:
         job.remote_path = normalize_remote_path(str(values["remote_path"]))
@@ -292,6 +446,7 @@ def update_job(
         if values.get(key) is not None:
             setattr(job, key, str(values[key]))
     _validate_enums(job.direction, job.conflict_policy, job.delete_policy)
+    _check_drive_writable(settings, job)
     if "exclude_patterns" in values and values["exclude_patterns"] is not None:
         job.exclude_patterns = _clean_excludes(list(values["exclude_patterns"]))
     if "schedule_minutes" in values:
@@ -304,7 +459,14 @@ def update_job(
     new_risks = [r for r in risks(job, was_enabled=was_enabled) if r not in previous_risks]
     _require_confirmation(new_risks, confirm)
 
-    target_changed = {"connection_id", "local_root", "local_path", "remote_path"} & set(changed)
+    target_changed = {
+        "connection_id",
+        "local_kind",
+        "local_root",
+        "local_path",
+        "local_drive_id",
+        "remote_path",
+    } & set(changed)
     if (target_changed or "direction" in changed) and active_run(session, job.id) is not None:
         raise ConflictError("The job has an active run; wait for it or cancel it first")
     if target_changed:
@@ -672,6 +834,24 @@ def _finish(session: Session, run: SyncRun, status: str, *, error: str | None = 
     session.commit()
 
 
+def _drive_guard(settings: Settings, job: SyncJob, root: Path) -> Callable[[], bool]:
+    """For a USB job, a check run before every action that fails the run as
+    soon as the drive is pulled out (or another one takes its folder),
+    instead of failing file by file."""
+    if job.local_kind != LOCAL_USB:
+        return lambda: True
+
+    def check() -> bool:
+        drive = removable.find_drive_by_id(settings, job.local_drive_id)
+        if drive is None or Path(drive.root).resolve(strict=False) != root:
+            raise BadRequestError(
+                f"USB drive '{_drive_label(job)}' was disconnected during the sync"
+            )
+        return True
+
+    return check
+
+
 def process_run(
     session: Session,
     settings: Settings,
@@ -704,10 +884,8 @@ def process_run(
     summary = run.summary
     override = bool(summary.get("override_deletion_guard"))
     try:
-        root = files.resolve_root(settings, job.local_root)
-        local_base = files.resolve_in_root(root, job.local_path)
-        if not local_base.is_dir():
-            raise BadRequestError("The job's local directory no longer exists")
+        root, local_base = resolve_local(settings, job)
+        still_there = _drive_guard(settings, job, root)
         connection = session.get(RemoteConnection, job.connection_id)
         if connection is None:  # pragma: no cover - FK RESTRICT
             raise NotFoundError("The job's remote connection no longer exists")
@@ -722,7 +900,7 @@ def process_run(
                 root=root,
                 local_base=local_base,
                 override=override,
-                heartbeat=heartbeat,
+                heartbeat=lambda: still_there() and heartbeat(),
             )
         _finish(session, run, status)
     except DeletionGuardError as exc:
@@ -761,7 +939,9 @@ def _sync(
     override: bool,
     heartbeat: Any,
 ) -> str:
-    excludes = job.exclude_patterns
+    # NAS Manager's own marker files (a drive's id, public share markers)
+    # are never copied, overwritten or deleted by a sync, in either direction.
+    excludes = [*job.exclude_patterns, f"{removable.MARKER_PREFIX}*"]
     local, local_rejected = scan_local(local_base, excludes)
     rows = load_baseline(session, job.id)
     if provider.dir_exists(job.remote_path):

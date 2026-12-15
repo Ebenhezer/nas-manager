@@ -41,10 +41,13 @@ def set_auth_cookies(
         httponly=True,
         samesite=settings.session_cookie_samesite,
     )
+    # The CSRF cookie is bound to this session, so it must live exactly as
+    # long as the session cookie: if it expired first, every later POST
+    # (including logout) would fail with csrf_failure.
     response.set_cookie(
         settings.csrf_cookie_name,
         csrf_token,
-        max_age=settings.csrf_max_age_seconds,
+        max_age=settings.session_idle_max_seconds,
         path="/",
         secure=settings.session_cookie_secure,
         httponly=False,

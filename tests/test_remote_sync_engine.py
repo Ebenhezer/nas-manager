@@ -48,7 +48,7 @@ from app.services.sync_engine import (
     plan,
     scan_local,
 )
-from tests.remote_fakes import BrokenProvider, LocalDirProvider
+from tests.remote_fakes import BrokenProvider, LocalDirProvider, VanishingProvider
 
 T0 = datetime(2026, 1, 1, tzinfo=UTC)
 T1 = datetime(2026, 1, 2, tzinfo=UTC)
@@ -574,6 +574,40 @@ def test_dead_connection_fails_the_run(env: Env) -> None:
     for i in range(15):
         write(env.local / f"f{i}.txt", str(i))
     run = env.run(env.job(DIRECTION_PUSH), provider=BrokenProvider(env.remote))
+    assert run.status == RUN_FAILED
+    assert run.errors == 10
+    assert "consecutive" in (run.error or "")
+
+
+def test_file_removed_on_the_remote_mid_run_is_skipped(env: Env) -> None:
+    """A download that fails because the file is gone since the scan is a
+    skip, so a remote clean-up can't trip the consecutive-errors stop."""
+    names = [f"f{i:02}.mp4" for i in range(12)]
+    for name in [*names, "keep.mp4"]:
+        write(env.remote / "Botlokwa" / name, name)
+    provider = VanishingProvider(env.remote, vanish={f"Botlokwa/{n}" for n in names})
+    run = env.run(env.job(DIRECTION_PULL), provider=provider)
+    assert (run.status, run.downloaded, run.errors, run.skipped) == (RUN_SUCCEEDED, 1, 0, 12)
+    assert {p["message"] for p in run.summary["problems"]} == {"remote file vanished"}
+    assert (env.local / "Botlokwa" / "keep.mp4").read_text() == "keep.mp4"
+
+
+def test_download_error_with_the_file_still_there_counts(env: Env) -> None:
+    write(env.remote / "a.mp4", "a")
+    write(env.remote / "b.mp4", "b")
+    run = env.run(
+        env.job(DIRECTION_PULL), provider=VanishingProvider(env.remote, unreadable={"b.mp4"})
+    )
+    assert (run.status, run.downloaded, run.errors, run.skipped) == (RUN_PARTIAL, 1, 1, 0)
+
+
+def test_download_error_with_a_dead_listing_counts(env: Env) -> None:
+    """If the folder can't be listed either, nothing proves the file is gone."""
+    for i in range(12):
+        write(env.remote / f"f{i:02}.mp4", str(i))
+    names = {f"f{i:02}.mp4" for i in range(12)}
+    provider = VanishingProvider(env.remote, unreadable=names, dead_listing=True)
+    run = env.run(env.job(DIRECTION_PULL), provider=provider)
     assert run.status == RUN_FAILED
     assert run.errors == 10
     assert "consecutive" in (run.error or "")

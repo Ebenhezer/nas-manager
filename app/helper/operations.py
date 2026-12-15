@@ -5,10 +5,10 @@ own ``argv`` from strictly validated parameters and run with ``shell=False``
 and a minimal environment; a client can never supply command lines, option
 flags (device names may not start with ``-``), paths outside ``/dev`` or the
 configured Samba config path, or filesystem types outside the allowlist.
-State-changing operations (mount/umount/scrub/samba apply) are additionally
-bound to a deterministic ``intent`` digest computed from the *validated*
-parameters, so a confirmation can never be replayed against different
-arguments.
+State-changing operations (mount/umount/scrub/samba apply/format/service
+restart) are additionally bound to a deterministic ``intent`` digest computed
+from the *validated* parameters, so a confirmation can never be replayed
+against different arguments.
 """
 
 from __future__ import annotations
@@ -31,9 +31,12 @@ from app.helper.protocol import (
     MAX_PAYLOAD_BYTES,
     intent_digest,
     validate_device_name,
+    validate_format_fstype,
+    validate_format_label,
     validate_fstype,
     validate_mount_options,
     validate_mountpoint,
+    validate_restart_unit,
 )
 
 logger = logging.getLogger(__name__)
@@ -93,14 +96,20 @@ class OperationFailedError(HelperError):
 
 
 def _run(
-    argv: list[str], *, timeout: int = _RUN_TIMEOUT_SECONDS
+    argv: list[str], *, timeout: int = _RUN_TIMEOUT_SECONDS, input: str | None = None
 ) -> subprocess.CompletedProcess[str]:
     """Run one allowlisted command and fail with a typed error on missing
     binaries, timeouts or non-zero exit codes. Never a shell, never caller
     input as argv fragments beyond the validated positional parameters."""
     try:
         return subprocess.run(  # noqa: S603 - argv is built by allowlisted handlers only
-            argv, capture_output=True, text=True, timeout=timeout, env=SAFE_ENV, check=False
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=SAFE_ENV,
+            check=False,
+            input=input,
         )
     except FileNotFoundError as exc:
         command = argv[0]
@@ -111,8 +120,10 @@ def _run(
         raise OperationFailedError(f"command timed out: {argv[0]}") from exc
 
 
-def _run_checked(argv: list[str], *, timeout: int = _RUN_TIMEOUT_SECONDS) -> str:
-    result = _run(argv, timeout=timeout)
+def _run_checked(
+    argv: list[str], *, timeout: int = _RUN_TIMEOUT_SECONDS, input: str | None = None
+) -> str:
+    result = _run(argv, timeout=timeout, input=input)
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip()[-500:]
         raise OperationFailedError(
@@ -459,6 +470,56 @@ def _op_removable_flush(params: dict[str, Any], settings: Settings) -> dict[str,
     return removable.flush(settings, mountpoint)
 
 
+def _op_removable_disk(params: dict[str, Any], settings: Settings) -> dict[str, Any]:
+    """Read-only: what formatting this disk would erase, and what blocks it."""
+    from app.helper import removable
+
+    name = str(params.get("name", ""))
+    validate_device_name(name)
+    facts = removable.current_disk(settings, name)
+    return {**facts, "tools": removable.format_tools()}
+
+
+def _op_removable_format(params: dict[str, Any], settings: Settings) -> dict[str, Any]:
+    """Erase a USB disk and create one exFAT partition (``disks:format``)."""
+    from app.helper import removable
+
+    name = str(params.get("name", ""))
+    validate_device_name(name)
+    fstype = validate_format_fstype(str(params.get("fstype", "")))
+    label = validate_format_label(params.get("label"))
+    serial = params.get("serial")
+    size_bytes = params.get("size_bytes")
+    if not isinstance(serial, str) or len(serial) > 128:
+        raise ValidationError("serial must be a string")
+    if not isinstance(size_bytes, int) or isinstance(size_bytes, bool) or size_bytes <= 0:
+        raise ValidationError("size_bytes must be a positive integer")
+    binding = {
+        "name": name,
+        "serial": serial,
+        "size_bytes": size_bytes,
+        "fstype": fstype,
+        "label": label,
+    }
+    _ensure_intent("removable.format", binding, str(params.get("intent", "")))
+    return removable.format_disk(settings, name, label=label, serial=serial, size_bytes=size_bytes)
+
+
+def _op_service_restart(params: dict[str, Any], settings: Settings) -> dict[str, Any]:
+    """Queue a restart of one NAS Manager unit (``system:write``).
+
+    ``--no-block`` returns as soon as systemd has queued the job, so the reply
+    still reaches the caller when the unit being restarted is the web app or
+    this helper itself.
+    """
+    del settings
+    unit = validate_restart_unit(params.get("unit", ""))
+    _ensure_intent("service.restart", {"unit": unit}, str(params.get("intent", "")))
+    _run_checked(["systemctl", "restart", "--no-block", "--", unit])
+    logger.info("restart of %s queued", unit)
+    return {"unit": unit, "queued": True}
+
+
 OPERATIONS: dict[str, OperationHandler] = {
     "ping": _op_ping,
     "disk.list": _op_disk_list,
@@ -475,6 +536,9 @@ OPERATIONS: dict[str, OperationHandler] = {
     "removable.devices": _op_removable_devices,
     "removable.events": _op_removable_events,
     "removable.flush": _op_removable_flush,
+    "removable.disk": _op_removable_disk,
+    "removable.format": _op_removable_format,
+    "service.restart": _op_service_restart,
 }
 
 

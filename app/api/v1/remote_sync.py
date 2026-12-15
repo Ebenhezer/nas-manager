@@ -9,10 +9,16 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
 
-from app.api.v1.deps import CurrentUser, request_audit_context, require_permission
+from app.api.v1.deps import (
+    CurrentUser,
+    check_permission,
+    request_audit_context,
+    require_permission,
+)
 from app.core.config import Settings
 from app.db.dependencies import get_db
 from app.models import SyncJob, SyncRun
+from app.models.remote import LOCAL_USB
 from app.schemas.remotes import (
     RemoteSyncStatus,
     SyncConflictOut,
@@ -31,8 +37,24 @@ conflicts_router = APIRouter(prefix="/sync-conflicts", tags=["remote-sync"])
 status_router = APIRouter(prefix="/remote-sync", tags=["remote-sync"])
 
 
-def _job_out(row: SyncJob) -> SyncJobOut:
-    return SyncJobOut.model_validate(row)
+def _job_out(row: SyncJob, settings: Settings) -> SyncJobOut:
+    status = remote_sync.local_status(settings, row)
+    out = SyncJobOut.model_validate(row)
+    return out.model_copy(
+        update={
+            "local_available": status.available,
+            "local_description": status.description,
+            "local_drive_root": status.drive_root,
+        }
+    )
+
+
+def _require_usb_write(
+    request: Request, db: Session, current: CurrentUser, *, uses_usb: bool
+) -> None:
+    """A job that writes to a USB drive needs the right to write to it."""
+    if uses_usb:
+        check_permission(request, db, current, "removable:write")
 
 
 def _run_detail(row: SyncRun) -> SyncRunDetail:
@@ -55,10 +77,12 @@ def sync_status(
 
 @jobs_router.get("", response_model=list[SyncJobOut])
 def list_jobs(
+    request: Request,
     current: CurrentUser = Depends(require_permission("remotes:read")),
     db: Session = Depends(get_db),
 ) -> list[SyncJobOut]:
-    return [_job_out(row) for row in remote_sync.list_jobs(db)]
+    settings: Settings = request.app.state.settings
+    return [_job_out(row, settings) for row in remote_sync.list_jobs(db)]
 
 
 @jobs_router.post("", response_model=SyncJobOut, status_code=201)
@@ -68,6 +92,7 @@ def create_job(
     current: CurrentUser = Depends(require_permission("remotes:write")),
     db: Session = Depends(get_db),
 ) -> SyncJobOut:
+    _require_usb_write(request, db, current, uses_usb=payload.local_kind == LOCAL_USB)
     row = remote_sync.create_job(
         db,
         request.app.state.settings,
@@ -76,16 +101,17 @@ def create_job(
         actor=current.user,
         context=request_audit_context(request),
     )
-    return _job_out(row)
+    return _job_out(row, request.app.state.settings)
 
 
 @jobs_router.get("/{job_id}", response_model=SyncJobOut)
 def get_job(
     job_id: int,
+    request: Request,
     current: CurrentUser = Depends(require_permission("remotes:read")),
     db: Session = Depends(get_db),
 ) -> SyncJobOut:
-    return _job_out(remote_sync.get_job_or_404(db, job_id))
+    return _job_out(remote_sync.get_job_or_404(db, job_id), request.app.state.settings)
 
 
 @jobs_router.patch("/{job_id}", response_model=SyncJobOut)
@@ -96,16 +122,23 @@ def update_job(
     current: CurrentUser = Depends(require_permission("remotes:write")),
     db: Session = Depends(get_db),
 ) -> SyncJobOut:
+    job = remote_sync.get_job_or_404(db, job_id)
+    _require_usb_write(
+        request,
+        db,
+        current,
+        uses_usb=job.local_kind == LOCAL_USB or payload.local_kind == LOCAL_USB,
+    )
     row = remote_sync.update_job(
         db,
         request.app.state.settings,
-        remote_sync.get_job_or_404(db, job_id),
+        job,
         values=payload.model_dump(exclude={"confirm"}, exclude_unset=True),
         confirm=payload.confirm,
         actor=current.user,
         context=request_audit_context(request),
     )
-    return _job_out(row)
+    return _job_out(row, request.app.state.settings)
 
 
 @jobs_router.delete("/{job_id}", status_code=204)

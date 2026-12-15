@@ -1,7 +1,8 @@
 {% extends "base.html" %}
 {% block title %}Monitoring · {{ app_name }}{% endblock %}
 {% block content %}
-<div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-4">
+<div id="monitoring-root" class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-4"
+     data-can-restart="{{ 'true' if can('system:write') else 'false' }}">
   <h1 class="h3 mb-0">Monitoring</h1>
   <div class="d-flex align-items-center gap-2">
     <a id="alert-badge" class="badge text-bg-secondary text-decoration-none" href="/alerts">Alerts: checking…</a>
@@ -16,6 +17,7 @@
 
 <div id="error-banner" class="alert alert-danger d-none" role="alert"></div>
 <div id="worker-banner" class="alert alert-warning d-none" role="status"></div>
+<div id="notice-banner" class="alert alert-info d-none" role="status"></div>
 
 <div class="card mb-4">
   <div class="card-header d-flex justify-content-between">

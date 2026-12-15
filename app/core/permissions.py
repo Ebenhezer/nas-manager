@@ -22,12 +22,15 @@ PERMISSIONS: list[str] = [
     "settings:write",
     "files:read",
     "files:write",
+    "files:admin",
+    "files:shared",
     "samba:read",
     "samba:write",
     "uploads:read",
     "uploads:write",
     "disks:read",
     "disks:write",
+    "disks:format",
     "api_tokens:read",
     "api_tokens:write",
     "remotes:read",
@@ -42,6 +45,9 @@ PERMISSIONS: list[str] = [
     "config:import",
     "removable:read",
     "removable:write",
+    "public_share:read",
+    "public_share:write",
+    "public_share:protect",
 ]
 
 ALL_PERMISSIONS: frozenset[str] = frozenset(PERMISSIONS)
@@ -53,9 +59,14 @@ ROLE_DESCRIPTIONS: dict[str, str] = {
         ", API token metadata, remote sync status (never remote credentials)"
         " and system monitoring and alerts (view only)"
         ", backup repositories, jobs, runs and snapshots (view only; never restore)"
-        "; their own photo and video library; plugged-in USB drives (copy to and from)."
+        "; their own photo and video library; plugged-in USB drives (copy to and from)"
+        "; the public share folder (view only)"
+        "; files and folders an admin shares with them."
     ),
-    "viewer": "Read-only access to the dashboard; their own photo and video library.",
+    "viewer": (
+        "Read-only access to the dashboard; their own photo and video library"
+        "; files and folders an admin shares with them (any file type)."
+    ),
 }
 
 ROLE_DEFAULT_PERMISSIONS: dict[str, list[str]] = {
@@ -77,8 +88,10 @@ ROLE_DEFAULT_PERMISSIONS: dict[str, list[str]] = {
         "backup:read",
         "removable:read",
         "removable:write",
+        "public_share:read",
+        "files:shared",
     ],
-    "viewer": ["dashboard:read", "media:read", "media:write"],
+    "viewer": ["dashboard:read", "media:read", "media:write", "files:shared"],
 }
 
 # Roles created by migrations that cannot be renamed or deleted by the API.

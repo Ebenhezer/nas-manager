@@ -18,8 +18,9 @@ client IP (``ip:<address>``).
 ``PublicUploadGuardMiddleware`` (Phase 14) admits ``POST /public/uploads``
 before FastAPI parses the multipart body, which it would otherwise spool to
 disk in full: a declared ``Content-Length`` above the per-file cap, an
-uploader over its request rate or with no quota left is refused without
-reading the body. The route's own checks stay authoritative.
+uploader over its request rate or with no quota left, an unplugged upload
+drive (503) or one without room for the body (507, Phase 18) is refused
+without reading the body. The route's own checks stay authoritative.
 """
 
 from __future__ import annotations
@@ -143,6 +144,13 @@ class PublicUploadGuardMiddleware(BaseHTTPMiddleware):
                 return exc
             if not public_uploads_enabled(db, settings):
                 return None  # the route answers 403
+            # Phase 18: the chosen drive must be connected (503) and have room
+            # for the declared body (507) before the body is read.
+            try:
+                target = public_uploads.destination(db, settings, key)
+                public_uploads.ensure_free_space(settings, target.directory, declared or 0)
+            except AppError as exc:
+                return exc
             ctx = request_audit_context(request)
             if throttle is not None:
                 state = throttle.check(key)
@@ -197,6 +205,7 @@ def public_policy(
     return PublicUploadPolicy(
         enabled=public_uploads_enabled(db, settings),
         max_file_bytes=settings.public_upload_max_file_bytes,
+        available=public_uploads.uploads_available(db, settings),
     )
 
 
@@ -237,17 +246,37 @@ def admin_status(
 
 @router_admin.get("/files", response_model=PublicUploadFilesPage)
 def admin_files(
+    request: Request,
     uploader_key: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     current: CurrentUser = Depends(require_permission("uploads:read")),
     db: Session = Depends(get_db),
 ) -> PublicUploadFilesPage:
+    settings: Settings = request.app.state.settings
     rows, total = public_uploads.list_files(
         db, uploader_key=uploader_key, limit=limit, offset=offset
     )
+    cache: dict[str | None, bool] = {}
+    files: list[PublicUploadFileOut] = []
+    for row in rows:
+        # row.location is the stored JSON (with the drive's marker id); the
+        # API shows only its description and whether the drive is connected.
+        location, available = public_uploads.file_location(settings, row, cache)
+        files.append(
+            PublicUploadFileOut(
+                id=row.id,
+                uploader_key=row.uploader_key,
+                filename=row.filename,
+                size_bytes=row.size_bytes,
+                ip_address=row.ip_address,
+                created_at=row.created_at,
+                location=location,
+                available=available,
+            )
+        )
     return PublicUploadFilesPage(
-        files=[PublicUploadFileOut.model_validate(row) for row in rows],
+        files=files,
         total=total,
         limit=limit,
         offset=offset,

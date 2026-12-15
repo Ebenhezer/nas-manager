@@ -321,8 +321,25 @@ body.app-page {
   .mx-nav {
     width: 15.5rem;
     flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
     border-right: var(--bs-border-width) solid var(--bs-border-color);
     background-color: var(--bs-tertiary-bg);
+  }
+
+  /* Bootstrap's `.offcanvas-lg .offcanvas-body` turns the body into a flex
+     row with no padding and no scrolling, which lets the tree grow wider than
+     the pane (long drive labels and badges spill into the file list).
+     Restore a normal block that scrolls inside the pane. */
+  .mx-nav .mx-nav-body {
+    display: block;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    padding: 0.5rem 0.35rem 1rem;
+    overflow-x: hidden;
+    overflow-y: auto;
   }
 }
 
@@ -946,6 +963,45 @@ button.mx-crumb:hover {
   height: 0.5rem;
 }
 
+.mx-upload-link {
+  font-size: inherit;
+  text-decoration: none;
+}
+
+/* Upload details panel (Gallery). */
+.mx-uploads {
+  position: fixed;
+  right: 1rem;
+  bottom: 2.5rem;
+  z-index: 1070;
+  width: min(26rem, calc(100vw - 2rem));
+  font-size: 0.85rem;
+}
+
+.mx-uploads-bar {
+  height: 0.5rem;
+}
+
+.mx-uploads-list {
+  max-height: 14rem;
+  overflow-y: auto;
+}
+
+.mx-uploads-row {
+  padding: 0.3rem 0;
+  border-top: var(--bs-border-width) solid var(--bs-border-color-translucent);
+}
+
+.mx-uploads-name {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.mx-uploads-rowbar {
+  height: 0.25rem;
+  margin-top: 0.2rem;
+}
+
 .mx-context-menu {
   position: fixed;
   z-index: 1080;
@@ -1352,4 +1408,127 @@ body.mx-lightbox-open {
 /* Audit log rows open the event details (Phase 13). */
 .cursor-pointer {
   cursor: pointer;
+}
+
+/* ---------- Public share page (Phase 17) ---------- */
+.public-share-main {
+  flex: 1 0 auto;
+  padding: 2rem 1rem;
+}
+
+.public-share-card {
+  width: 100%;
+  max-width: 56rem;
+  margin: 0 auto;
+}
+
+.public-share-brand {
+  width: 44px;
+  height: 44px;
+  flex: 0 0 auto;
+}
+
+.public-share-table td {
+  overflow-wrap: anywhere;
+}
+
+.public-share-name {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.public-share-icon {
+  flex: 0 0 auto;
+}
+
+.public-share-card .min-w-0 {
+  min-width: 0;
+}
+
+/* ---------- Public share: protected folders (Phase 19) ---------- */
+.ps-unlock {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 2.5rem 1rem;
+  text-align: center;
+}
+
+.ps-unlock-icon {
+  font-size: 2.25rem;
+  line-height: 1;
+  margin-bottom: 0.75rem;
+}
+
+.ps-unlock-group {
+  max-width: 22rem;
+}
+
+.public-share-table .ps-row-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.25rem;
+}
+
+.public-share-table tr.ps-locked .public-share-name a {
+  font-weight: 500;
+}
+
+/* Remote Sync: folder browser in the job dialog (Phase 20). */
+.sync-browser-list {
+  max-height: 14rem;
+  overflow-y: auto;
+}
+
+/* Remote Sync: why the last connection test failed. */
+.remote-test-reason {
+  max-width: 28rem;
+}
+
+/* Files: private and shared folders (Phase 22) */
+.fx-share-list {
+  max-height: 16rem;
+  overflow-y: auto;
+}
+.fx-access {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-weight: 500;
+}
+
+/* Disks page tabs; the last "Format drives" tab is the danger zone. */
+.disks-tabs .nav-link.disks-tab-danger,
+.disks-tabs .nav-link.disks-tab-danger.active {
+  color: var(--bs-danger) !important;
+  font-weight: 600;
+}
+
+.disks-tabs .nav-link.disks-tab-danger.active {
+  border-color: var(--bs-danger) var(--bs-danger) var(--bs-body-bg);
+}
+
+.disks-danger-card {
+  border-left-width: 0.35rem;
+}
+
+.format-disk + .format-disk {
+  border-top: 1px solid var(--bs-border-color);
+  padding-top: 0.75rem;
+  margin-top: 0.75rem;
+}
+
+@media (max-width: 575.98px) {
+  .disks-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  .disks-tabs .nav-link {
+    white-space: nowrap;
+  }
 }

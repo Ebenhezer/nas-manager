@@ -215,6 +215,21 @@ def test_phase13_pages_have_every_element_their_script_uses(
     assert 'href="/logging"' in html
 
 
+def test_disks_page_has_every_element_its_script_uses(page: TestClient) -> None:
+    """disks.js looks elements up by id (and via formatEl for the format modal);
+    the admin view, which may format, renders all of them."""
+    import re
+
+    response = page.get("/disks")
+    assert response.status_code == 200
+    html = response.text
+    source = (STATIC_DIR / "js" / "disks.js").read_text()
+    ids = set(re.findall(r'(?:getElementById|formatEl)\("([a-z0-9-]+)"\)', source))
+    assert {"usb-list", "format-list", "format-notice", "tab-usb"} <= ids
+    missing = sorted(i for i in ids if f'id="{i}"' not in html)
+    assert missing == []
+
+
 def test_logging_page_needs_system_read(app: object, admin_user: object) -> None:
     from fastapi import FastAPI
 

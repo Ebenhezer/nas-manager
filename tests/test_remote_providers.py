@@ -458,12 +458,14 @@ class FakeFTP:
     instances: ClassVar[list[FakeFTP]] = []
     mlsd_supported = True
     tls_class = False
+    absolute_retr = True  # False: RETR only accepts a name inside the cwd
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self.commands: list[str] = []
         self.files: dict[str, bytes] = {"/base/a.txt": b"hello"}
         self.dirs = {"/base", "/base/sub"}
         self.protected = False
+        self.cwd_path = "/"
         FakeFTP.instances.append(self)
 
     def connect(self, host: str, port: int, timeout: float) -> None:
@@ -505,8 +507,24 @@ class FakeFTP:
                     },
                 )
 
+    def pwd(self) -> str:
+        return self.cwd_path
+
+    def cwd(self, path: str) -> None:
+        if path != "/" and path not in self.dirs:
+            raise ftplib.error_perm(f"550 {path}: No such file or directory")
+        self.commands.append(f"CWD {path}")
+        self.cwd_path = path
+
     def retrbinary(self, cmd: str, callback: Callable[[bytes], Any]) -> None:
-        callback(self.files[cmd.split(" ", 1)[1]])
+        name = cmd.split(" ", 1)[1]
+        self.commands.append(f"RETR {name}")
+        if "/" in name and not self.absolute_retr:
+            raise ftplib.error_perm(f"550 {name}: No such file or directory")
+        full = name if "/" in name else f"{self.cwd_path.rstrip('/')}/{name}"
+        if full not in self.files:
+            raise ftplib.error_perm(f"550 {full}: No such file or directory")
+        callback(self.files[full])
 
     def storbinary(self, cmd: str, source: io.BytesIO) -> None:
         self.files[cmd.split(" ", 1)[1]] = source.read()
@@ -537,6 +555,7 @@ class FakeFTPTLS(FakeFTP):
 def fake_ftp(monkeypatch: pytest.MonkeyPatch) -> type[FakeFTP]:
     FakeFTP.instances = []
     FakeFTP.mlsd_supported = True
+    FakeFTP.absolute_retr = True
     monkeypatch.setattr(ftplib, "FTP", FakeFTP)
     monkeypatch.setattr(ftplib, "FTP_TLS", FakeFTPTLS)
     return FakeFTP
@@ -574,6 +593,41 @@ def test_ftp_login_and_mlsd_errors(fake_ftp: type[FakeFTP]) -> None:
     fake_ftp.mlsd_supported = False
     with _ftp(tls=False) as provider, pytest.raises(RemoteError, match="MLSD"):
         provider.test()
+
+
+def test_ftp_download_falls_back_to_cwd_and_name(fake_ftp: type[FakeFTP]) -> None:
+    """Servers that list by full path but refuse RETR of one (seen on ProFTPD
+    with virtual share folders) get the file from inside its folder."""
+    fake_ftp.absolute_retr = False
+    with _ftp(tls=False) as provider:
+        server = fake_ftp.instances[0]
+        server.files["/base/sub/b.txt"] = b"bravo"
+        first = io.BytesIO()
+        provider.download("a.txt", first)
+        assert first.getvalue() == b"hello"
+        assert [c for c in server.commands if c.split()[0] in {"RETR", "CWD"}] == [
+            "RETR /base/a.txt",  # refused
+            "CWD /base",
+            "RETR a.txt",
+            "CWD /",  # back where it was
+        ]
+        server.commands.clear()
+        second = io.BytesIO()
+        provider.download("sub/b.txt", second)
+        assert second.getvalue() == b"bravo"
+        # Remembered: no refused full-path attempt this time.
+        assert server.commands == ["CWD /base/sub", "RETR b.txt", "CWD /"]
+        assert server.cwd_path == "/"
+
+
+def test_ftp_download_missing_file_still_fails(fake_ftp: type[FakeFTP]) -> None:
+    for absolute in (True, False):
+        fake_ftp.absolute_retr = absolute
+        with _ftp(tls=False) as provider, pytest.raises(RemoteError) as caught:
+            provider.download("gone.txt", io.BytesIO())
+        assert caught.value.message == (
+            "Download failed: 550 /base/gone.txt: No such file or directory"
+        )
 
 
 def test_parse_modify() -> None:

@@ -80,11 +80,14 @@ def test_operations_expose_the_fixed_allowlist() -> None:
         "raid.list",
         "raid.scrub",
         "removable.devices",
+        "removable.disk",
         "removable.events",
         "removable.flush",
+        "removable.format",
         "removable.reconcile",
         "removable.status",
         "samba.apply",
+        "service.restart",
         "unmount",
         "volume.list",
     ]
@@ -499,3 +502,69 @@ def test_helper_over_socket_end_to_end(tmp_path: Path) -> None:
     finally:
         proc.terminate()
         proc.wait(timeout=10)
+
+
+# --------------------------------------------------------------------------
+# service.restart (Monitoring page)
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["nas-manager.service", "nas-manager-worker.service", "nas-manager-helper.service"],
+)
+def test_service_restart_queues_a_fixed_systemctl_call(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, unit: str
+) -> None:
+    fake = FakeRun()
+    fake.results["systemctl"] = ok()
+    monkeypatch.setattr(subprocess, "run", fake)
+    intent = intent_digest("service.restart", {"unit": unit})
+    result = dispatch("service.restart", {"unit": unit, "intent": intent}, settings)
+    assert result == {"unit": unit, "queued": True}
+    assert fake.calls == [["systemctl", "restart", "--no-block", "--", unit]]
+
+
+@pytest.mark.parametrize(
+    "unit", ["smbd.service", "-x", "../foo", "nas-manager", "", "sshd.service"]
+)
+def test_service_restart_refuses_other_units(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, unit: str
+) -> None:
+    fake = FakeRun()
+    monkeypatch.setattr(subprocess, "run", fake)
+    intent = intent_digest("service.restart", {"unit": unit})
+    with pytest.raises(ValidationError):
+        dispatch("service.restart", {"unit": unit, "intent": intent}, settings)
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("intent", [None, "", "0" * 64])
+def test_service_restart_requires_the_matching_intent(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, intent: str | None
+) -> None:
+    fake = FakeRun()
+    monkeypatch.setattr(subprocess, "run", fake)
+    params: dict[str, object] = {"unit": "nas-manager-worker.service"}
+    if intent is not None:
+        params["intent"] = intent
+    with pytest.raises(IntentMismatchError):
+        dispatch("service.restart", params, settings)
+    other = intent_digest("service.restart", {"unit": "nas-manager.service"})
+    with pytest.raises(IntentMismatchError):
+        dispatch("service.restart", {**params, "intent": other}, settings)
+    assert fake.calls == []
+
+
+def test_service_restart_reports_a_systemctl_failure(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeRun()  # unknown binaries answer exit 1
+    monkeypatch.setattr(subprocess, "run", fake)
+    unit = "nas-manager-worker.service"
+    with pytest.raises(OperationFailedError):
+        dispatch(
+            "service.restart",
+            {"unit": unit, "intent": intent_digest("service.restart", {"unit": unit})},
+            settings,
+        )

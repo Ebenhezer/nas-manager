@@ -780,20 +780,30 @@ def upload_item(
     file: UploadFile = File(...),
     path: str | None = Form(default=None, max_length=1024),
     taken_at: datetime | None = Form(default=None),
+    album_id: int | None = Form(default=None, ge=1),
     current: CurrentUser = Depends(require_permission("media:write")),
     db: Session = Depends(get_db),
 ) -> MediaItemOut:
-    """Upload into the caller's personal library (``YYYY/MM`` by default)."""
+    """Upload into the caller's personal library (``YYYY/MM`` by default).
+
+    With ``album_id`` (one of the caller's albums) the file is stored in
+    ``Albums/<album name>/`` and added to that album; ``path`` is ignored."""
+    actor = actor_of(current)
+    album = albums.get_album(db, actor, album_id) if album_id is not None else None
+    context = request_audit_context(request)
     item = uploads.upload(
         db,
         request.app.state.settings,
-        actor_of(current),
+        actor,
         filename=file.filename or "",
         source=file.file,
         subfolder=path,
         taken_at=taken_at,
-        context=request_audit_context(request),
+        folder_parts=uploads.album_folder_parts(album) if album is not None else None,
+        context=context,
     )
+    if album is not None:
+        albums.add_items(db, actor, album, [item.id], context=context)
     return MediaItemOut.model_validate(item)
 
 

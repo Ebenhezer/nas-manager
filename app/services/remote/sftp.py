@@ -40,6 +40,14 @@ _KEY_CLASSES: tuple[type[paramiko.PKey], ...] = (
 )
 
 
+def _reason(exc: BaseException) -> str:
+    """A readable reason, also for exceptions whose text is empty (timeouts)."""
+    text = str(exc).strip()
+    if isinstance(exc, (TimeoutError, socket.timeout)) and not text:
+        return "timed out"
+    return text or type(exc).__name__
+
+
 def fingerprint(key: paramiko.PKey) -> str:
     digest = hashlib.sha256(key.asbytes()).digest()
     return "SHA256:" + base64.b64encode(digest).decode().rstrip("=")
@@ -78,14 +86,14 @@ def probe_host_key(host: str, port: int, *, timeout: int) -> dict[str, str | int
     try:
         sock = socket.create_connection((host, port), timeout=timeout)
     except OSError as exc:
-        raise RemoteError(f"Cannot reach {host}:{port}") from exc
+        raise RemoteError(f"Cannot reach {host}:{port}: {_reason(exc)}") from exc
     transport = paramiko.Transport(sock)
     try:
         transport.banner_timeout = timeout
         transport.start_client(timeout=timeout)
         key = transport.get_remote_server_key()
     except (OSError, paramiko.SSHException, EOFError) as exc:
-        raise RemoteError(f"SSH handshake with {host}:{port} failed") from exc
+        raise RemoteError(f"SSH handshake with {host}:{port} failed: {_reason(exc)}") from exc
     finally:
         transport.close()
         sock.close()
@@ -148,10 +156,14 @@ class SftpProvider(RemoteProvider):
             ) from exc
         except paramiko.AuthenticationException as exc:
             client.close()
-            raise RemoteError("SFTP authentication failed") from exc
+            how = "key" if self.pkey is not None else "password"
+            raise RemoteError(
+                f"SFTP authentication failed for user '{self.username}' with a {how}: "
+                f"{_reason(exc)}"
+            ) from exc
         except (OSError, paramiko.SSHException, EOFError) as exc:
             client.close()
-            raise RemoteError(f"Cannot connect to {self.host}:{self.port}: {exc}") from exc
+            raise RemoteError(f"Cannot connect to {self.host}:{self.port}: {_reason(exc)}") from exc
         self._client = client
 
     def close(self) -> None:

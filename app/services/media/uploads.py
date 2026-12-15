@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.errors import BadRequestError, NotFoundError
-from app.models import MediaItem, MediaLibrary, User
+from app.models import MediaAlbum, MediaItem, MediaLibrary, User
 from app.services import audit, files, public_uploads
 from app.services.media import indexer, libraries
 from app.services.media.libraries import MediaActor
@@ -59,6 +59,24 @@ def subfolder_parts(subfolder: str | None, taken_at: datetime | None) -> list[st
             raise BadRequestError("Hidden folders are not accepted")
         cleaned.append(safe)
     return cleaned
+
+
+_ALBUM_FOLDER = "Albums"
+_ALBUM_NAME_MAX = 120
+
+
+def album_folder_name(album: MediaAlbum) -> str:
+    """A safe folder name for an album's uploads (``Albums/<this>``)."""
+    value = "".join("-" if c in "/\\" or ord(c) < 32 or ord(c) == 127 else c for c in album.name)
+    value = value.strip().lstrip(".").strip()[:_ALBUM_NAME_MAX].strip()
+    if not value.strip("-. "):
+        value = f"Album {album.id}"
+    return files.sanitize_entry_name(value)
+
+
+def album_folder_parts(album: MediaAlbum) -> list[str]:
+    """Where uploads made into an album are stored in the personal library."""
+    return [_ALBUM_FOLDER, album_folder_name(album)]
 
 
 def target_directory(settings: Settings, library: MediaLibrary, parts: list[str]) -> Path:
@@ -149,12 +167,16 @@ def upload(
     source: BinaryIO,
     subfolder: str | None,
     taken_at: datetime | None,
+    folder_parts: list[str] | None = None,
     context: dict[str, str | None] | None = None,
 ) -> MediaItem:
+    """Store one file; ``folder_parts`` (already validated, e.g. an album's
+    folder) overrides ``subfolder`` and the dated default."""
     library = libraries.ensure_personal_library(session, settings, actor.user)
     libraries.require_writable(library, actor)
     name = clean_filename(filename)
-    directory = target_directory(settings, library, subfolder_parts(subfolder, taken_at))
+    parts = folder_parts if folder_parts is not None else subfolder_parts(subfolder, taken_at)
+    directory = target_directory(settings, library, parts)
     temporary = directory / f".nas-upload-{uuid.uuid4().hex}.part"
     total = 0
     try:

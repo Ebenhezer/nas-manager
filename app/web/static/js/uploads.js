@@ -43,7 +43,8 @@ function renderStatus(status) {
       : "";
   const rows = [
     ["Public uploads", status.enabled ? "enabled" : "disabled"],
-    ["Folder", status.dir],
+    ["Location", status.available ? status.location : `${status.location} — not connected, uploads paused`],
+    ["Folder", status.dir || "—"],
     ["Max file size", formatBytes(status.max_file_bytes)],
     ["Default quota", formatBytes(status.default_quota_bytes)],
     ["Uploaders", String(status.total_uploaders)],
@@ -144,6 +145,7 @@ function renderFiles(files, total) {
     const row = document.createElement("tr");
     row.append(cell(file.uploader_key));
     row.append(cell(file.filename));
+    row.append(cell(file.available ? file.location : `${file.location} (not connected)`));
     row.append(cell(formatBytes(file.size_bytes)));
     row.append(cell(file.ip_address ?? ""));
     row.append(cell(file.created_at));
@@ -155,6 +157,10 @@ function renderFiles(files, total) {
       del.className = "btn btn-sm btn-outline-danger";
       del.textContent = "Delete";
       del.addEventListener("click", async () => deleteFile(file.id));
+      if (!file.available) {
+        del.disabled = true;
+        del.title = "Connect the drive holding this file to delete it.";
+      }
       actions.append(del);
       row.append(actions);
     }

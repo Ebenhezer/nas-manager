@@ -175,9 +175,20 @@ The file manager operates only inside the configured managed roots (`NAS_FILE_RO
 
 Mutations and downloads are audited (`file.uploaded`, `file.downloaded`, `file.deleted`, `file.renamed`, `file.created_dir`).
 
+**Private and shared folders (Phase 22).** On NAS roots and USB drives a folder can be visible to *everyone* who can open the location (the default), *private* to its owner, or *shared* with chosen users and groups, each with view or edit rights. Admins (`files:admin`, admin role only) see and manage every folder. Restrictions cover everything inside and nest (inside a private folder every rule on the way down must let the caller in). A folder the caller can't open answers **404**, never 403, and is left out of `/files/list`, `/files/search`, `/sync/changes` and the shared photo galleries; changing a folder shared view-only answers 403. The public share has no such rules, and a folder that is, holds or sits inside the public share or upload folder can't be made private (400). On a USB drive the rule follows the drive (its hidden id file), and a read-only drive can't hold private folders (400).
+
+- `POST /files/mkdir` also takes `"visibility": "everyone"|"private"|"shared"` and `"grants": [{"user_id" | "group_id", "can_edit": false}]`. With a visibility the caller becomes the folder's owner (left out, as for folder uploads, the folder has no owner). If the visibility can't be applied, the new folder is removed again (400) rather than left public.
+- `FileEntry` gains `"access": "private"|"shared"|null`, `"owner"` (display name), `"can_manage"` (may change its sharing) and `"can_edit"`; `GET /files/list` adds `"can_edit"`, `"can_manage"` and `"access"` for the opened folder.
+- `GET /files/access?root&path` → `{"root", "path", "visibility", "owner", "owner_user_id", "grants": [{"kind": "user"|"group", "id", "name", "can_edit"}], "can_manage"}`.
+- `PUT /files/access` — `{"root", "path", "visibility", "grants"}` (write access to the location). Only the folder's owner or `files:admin` may change it (403); a folder with no owner can be restricted only by `files:admin`. `shared` needs at least one grant. Audited as `file.access_changed` with the before and after state.
+- `GET /files/share-targets` (write access to files or USB drives) → `{"users": [{"id", "username", "display_name", "can_use_files"}], "groups": [{"id", "name"}]}`: active users except the caller, never their email. `can_use_files` is false for people whose roles can't open the Files page at all — sharing with them has no effect until an admin gives them `files:shared` (every seeded role has it), `files:read` or `removable:read`.
+- Copy and move (`/files/transfers`) keep the rules: a source folder holding private folders the caller can't open is refused (403, or 404 for one they can't see), a move keeps owner and sharing, a copy is private to whoever copied it. Private folders are never merged into an existing folder at the destination (409) or copied into the public share (400).
+
+**Folders shared with you (Phase 23).** `files:shared` (admin, operator and viewer by default) lets a user open the folders shared with them (directly or through a group, or that they own) without access to the NAS root or USB drive they are on. This is how a viewer gets their own space for any kind of file: an admin creates a folder on the disk they choose (Files → New folder → *Shared*, or **Sharing** on an existing folder) and shares it with the viewer, with edit rights. Each such folder is listed by `GET /files/locations` as `{"kind": "shared", "root": "<the folder's absolute path>", "label": "<folder name>", "writable": <can edit>, "where": "NAS: Data" | "USB: <label>"}`, unless the caller can already open the whole location (`files:read` for NAS, `removable:read` for USB). A folder inside another listed one is not listed again; folders on unplugged drives disappear until the drive is back. All Files routes and transfers accept that `root`; the folder is the jail (`..` and symlinks out of it answer 400; the folder itself can't be renamed, deleted or moved). The usual rules apply inside it: nested rules intersect (an edit share inside a view-only one is view-only), private folders of others stay hidden. Any other path as `root` is still 403. Changes in a shared NAS folder are journaled for sync against the NAS root (`path` relative to it); transfers report the NAS root or drive as `dest_root` / source `root`.
+
 **USB drives and transfers (Phase 16).** Plugged-in USB drives (auto-mounted by the helper under `NAS_REMOVABLE_MOUNT_DIR`) are *locations* next to the NAS roots. The routes above accept a drive's folder as `root`. Which permission applies depends on the `root`: NAS roots need `files:read` / `files:write`, USB drives need `removable:read` / `removable:write` (admin and operator by default). Denials are 403 and audited as `auth.permission_denied`. A drive that was pulled out answers 404 "That USB drive is no longer connected". USB drives never appear in `/files/roots`, so they cannot become Samba shares, media libraries or backup targets, and changes on them are not added to the sync change journal.
 
-- `GET /files/locations` (`files:read` or `removable:read`) → `[{"root", "label", "kind": "nas"|"removable", "writable", "fstype", "device", "total_bytes", "free_bytes"}]`. NAS roots are listed with `files:read`, drives with `removable:read`. `writable` reflects both the caller's write permission and the drive (read-only mounts, Linux-formatted sticks the service user cannot write).
+- `GET /files/locations` (`files:read`, `removable:read`, `public_share:read` or `files:shared`) → `[{"root", "label", "kind": "nas"|"public"|"shared"|"removable", "writable", "where", "fstype", "device", "total_bytes", "free_bytes"}]`. NAS roots are listed with `files:read`, drives with `removable:read`, folders shared with the caller with `files:shared`. `writable` reflects both the caller's write permission and the drive (read-only mounts, Linux-formatted sticks the service user cannot write).
 - `POST /files/transfers` → 202 `Transfer`. Body: `{"sources": [{"root", "path"}] (1–1000), "dest_root", "dest_path": "", "mode": "copy"|"move", "conflict": "keep_both"|"skip"|"replace"}`. It needs read access to every source location (write access for a move) and write access to the destination. It is refused up front with 400 for a missing item, a folder into itself, a move into the folder the items are already in, or a whole root as a source, and with 409 when the destination lacks free space. The job runs in the background in the web process:
   - files are written to a hidden `.<name>.nas-part-*` file, fsynced and renamed, and folders are merged;
   - `keep_both` names copies `name (1).ext`, and copying into the same folder always makes a copy;
@@ -203,8 +214,65 @@ Share changes and applies are audited (`samba.share.created/updated/deleted`, `s
 
 ## Settings (`settings:read` / `settings:write`)
 
-- `GET /settings` → `{"operator_view_files_samba": bool, "public_upload_enabled": bool}`.
-- `PUT /settings` — partial update; either or both of `{"operator_view_files_samba": bool}`, `{"public_upload_enabled": bool}`. When `operator_view_files_samba` is enabled, users holding the `operator` role may **view** the Files and Samba pages (read-only); writes are never granted by this switch. `public_upload_enabled` overrides `NAS_PUBLIC_UPLOAD_ENABLED` once flipped: when false the public upload endpoints return 403 (existing files are kept). Defaults: off / the config value. Changes are audited (`settings.updated`, `public_upload.toggle_changed`).
+- `GET /settings` → `{"operator_view_files_samba": bool, "public_upload_enabled": bool, "public_share_enabled": bool}`.
+- `PUT /settings` — partial update; either or both of `{"operator_view_files_samba": bool}`, `{"public_upload_enabled": bool}`. When `operator_view_files_samba` is enabled, users holding the `operator` role may **view** the Files and Samba pages (read-only); writes are never granted by this switch. `public_upload_enabled` overrides `NAS_PUBLIC_UPLOAD_ENABLED` once flipped: when false the public upload endpoints return 403 (existing files are kept). Defaults: off / the config value. `public_share_enabled` (Phase 17) overrides `NAS_PUBLIC_SHARE_ENABLED` (default off) the same way: when false every public share endpoint answers 404. Changes are audited (`settings.updated`, `public_upload.toggle_changed`, `public_share.toggle_changed`).
+
+## Public folder locations (Phase 18)
+
+The drop folder (anonymous upload-only) and the public share (anonymous browse/download-only) each live where an admin chooses: `internal` (the configured `NAS_PUBLIC_UPLOAD_DIR` / `NAS_PUBLIC_SHARE_DIR`, the default), a folder on a plugged-in **USB drive**, or a folder inside a **NAS file root**.
+
+- `GET /settings/public-locations` (`settings:read`) → `{"upload": Status, "share": Status, "choices": [{"kind", "label", "drive_root"?, "root"?, "free_bytes"?, "total_bytes"?}]}` where `Status` is `{"feature", "kind", "description", "folder", "label", "root", "path", "available", "directory", "free_bytes", "total_bytes"}`.
+- `PUT /settings/public-locations/{upload|share}` (`settings:write`, session only) — `{"kind": "internal"}`, `{"kind": "usb", "drive_root": "<from choices>", "folder": "Public uploads"}` (`folder` may be empty = the whole drive) or `{"kind": "nas", "root": "<file root>", "path": "public"}` (`path` required). Creates the folder. Returns the same body as `GET`. `400` bad folder names (hidden, `..`), unknown root, read-only drive; `404` drive not connected; `409` when the two folders would be equal or nested, a share would be (or contain) a file root, or a folder would contain the data directory. Audited: `public_upload.location_changed` / `public_share.location_changed`.
+
+A USB drive is recognised by a hidden marker file (`.nas-manager-public-upload` / `.nas-manager-public-share`) holding a random id, written into the chosen folder; the label and mount folder may change. While the chosen drive is not connected (or the marker is gone): uploads answer **503** `service_unavailable` (`POST /public/uploads` before the body is read, and `POST /uploads` with `target: "public"`), `GET /public/uploads` reports `"available": false`, the share answers 404 and the Files page hides the Public location. Nothing is ever written to the internal folder instead.
+
+On a USB drive or NAS folder, uploads are stored as `<folder>/<YYYY-MM-DD>/<name>` (collisions become `name (1).ext`); the uploader stays in the database. Each file record keeps where it was stored, so `GET /public/uploads/files` adds `"location"` (description) and `"available"` per file, `DELETE /public/uploads/files/{id}` answers **409** while its drive is away, and cleanup skips such files. `GET /public/uploads/status` adds `"location"` and `"available"` (`"dir"` is empty while away). Uploads that would leave less than `NAS_PUBLIC_UPLOAD_MIN_FREE_BYTES` (default 1 GiB) free on the destination answer **507** `insufficient_storage` (also on `ENOSPC` while writing).
+
+## Public share folder (Phase 17)
+
+A read-only folder anyone with the link can browse and download — the opposite of the upload-only drop folder below. It lives at `NAS_PUBLIC_SHARE_DIR` (default `<data_dir>/public`) and is **off by default** (`NAS_PUBLIC_SHARE_ENABLED`, or the Settings toggle). The page is `GET /public` (`?path=<rel>` deep-links a folder).
+
+**Filling it.** Through the Files endpoints, with the share's absolute path as `root` (it is listed by `GET /files/locations` as `{"kind": "public", "label": "Public", "writable": …}`). Reading needs `public_share:read`, writing `public_share:write`; `files:*` alone does not reach it. It is not a configured file root: it never appears in `GET /files/roots`, cannot become a Samba share, media library or backup source, and is not journaled for sync. Resumable uploads (`/uploads`) do not target it.
+
+**Anonymous endpoints** (no authentication; 404 while sharing is off):
+
+- `GET /public/share?path=<rel>` → `{"path": "docs", "entries": [{"name", "path", "is_dir", "size", "modified"}]}`, folders first. Never absolute paths, owners or modes. `Cache-Control: no-store`.
+- `GET /public/share/file?path=<rel>` → the file (`Content-Disposition: attachment`, `application/octet-stream`, Range supported).
+- `GET /public/share/zip?path=<rel>` → the folder as a streamed ZIP (`<folder>.zip`, entries under the folder's name, empty folders kept). `path` empty = the whole share.
+
+All downloads carry `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`. Paths with `..`, absolute paths and null bytes are 400; hidden components (any name starting with `.`, including in-progress uploads), symlinks anywhere in the path, and missing entries are 404 and never listed. A ZIP above `NAS_PUBLIC_SHARE_ZIP_MAX_FILES` (default 5000) or `NAS_PUBLIC_SHARE_ZIP_MAX_BYTES` (default 2 GiB) is refused with `413 payload_too_large` before anything is sent. Listing and ZIP requests are rate limited per client address (`NAS_PUBLIC_SHARE_RATE_MAX_REQUESTS` per `NAS_PUBLIC_SHARE_RATE_WINDOW_SECONDS`, default 120 per minute; `429` with `Retry-After`); single-file downloads are not counted. Audited (category `public_share`): `public_share.toggle_changed`, `public_share.zip_downloaded` and `public_share.rate_limited` — the last two once per address and window.
+
+## Protected folders (Phase 19)
+
+Top-level folders of the public share that open only with an access code. Anyone with the code has **full control** inside: browse, download, ZIP, upload, new folder, rename, delete. Off by default: needs the public share on **and** `NAS_PUBLIC_PROTECTED_ENABLED` (or the Settings switch); visitors may create their own only with `NAS_PUBLIC_PROTECTED_VISITOR_CREATE` (or its switch). While off every visitor route is 404, and protected folders stay refused by the ordinary share routes (they are never exposed by switching the feature off).
+
+**In the ordinary share.** At the root, `GET /public/share` lists a protected folder as `{"name", "path", "is_dir": true, "size": 0, "modified": null, "protected": true, "protected_id": "<id>"}` (left out while the feature is off). `GET /public/share`, `/file` and `/zip` on any path inside one answer **403** `locked`, whatever the spelling of its name (matched ignoring case and by identity on disk, for FAT/exFAT drives); a ZIP of the root leaves protected folders out.
+
+**Visitor endpoints** (`/public/protected`, no account; writes need `X-CSRF-Token` like the rest of the site):
+
+- `GET /public/protected/policy` → `{"visitor_create", "code_min_length", "max_file_bytes", "quota_bytes", "idle_days"}`.
+- `POST /public/protected` `{"name", "code"}` → **201** `{"id", "name", "quota_bytes", "used_bytes", "expires_at"}` and the creator is let in. 403 when visitor creation is off; 409 if the name exists (ignoring case) or the visitor-folder cap is reached; 429 beyond `NAS_PUBLIC_PROTECTED_CREATE_PER_IP` per `…_CREATE_WINDOW_SECONDS`.
+- `POST /public/protected/{id}/unlock` `{"code"}` → the folder summary and an HttpOnly `nas_public_grant` cookie (path `/api/v1/public/protected`, `NAS_PUBLIC_PROTECTED_GRANT_SECONDS`, default 12 h). Wrong code **401**; **429** + `Retry-After` beyond `NAS_PUBLIC_PROTECTED_UNLOCK_MAX_ATTEMPTS` per address and window, and for everyone for `…_LOCKOUT_SECONDS` after `…_LOCKOUT_FAILURES` wrong codes on one folder.
+- `POST /public/protected/{id}/lock` → 204, forgets this browser's grant.
+- Without a grant every route below answers **403** `locked`:
+  - `GET /public/protected/{id}?path=<rel>` → `{"folder": {…summary}, "path", "entries": [...]}`.
+  - `GET /public/protected/{id}/file?path=<rel>` and `/zip?path=<rel>`: same headers and caps as the share.
+  - `POST /public/protected/{id}/upload?name=<file>&path=<rel>`: the **raw request body** is the file (no multipart), so grant, quota and free space are checked before it is read. Never overwrites (`name (1).ext`). **413** `payload_too_large` above `NAS_PUBLIC_PROTECTED_MAX_FILE_BYTES`, **413** `quota_exceeded` above the folder quota or `NAS_PUBLIC_PROTECTED_TOTAL_BYTES`, **507** when the drive would drop below `NAS_PUBLIC_UPLOAD_MIN_FREE_BYTES`.
+  - `POST /public/protected/{id}/mkdir` `{"path", "name"}`, `POST /public/protected/{id}/rename` `{"path", "new_name"}`, `DELETE /public/protected/{id}/entry?path=<rel>`. The protected folder itself cannot be renamed or deleted this way (400).
+  - `POST /public/protected/{id}/code` `{"current_code", "new_code"}`: every other browser's grant is revoked.
+  - `POST /public/protected/{id}/delete` `{"code"}`: deletes the folder and everything in it.
+
+Paths follow the share's rules (400 on `..`, absolute, null bytes; 404 on hidden names and symlinks). Listing, ZIP and upload requests count towards the share's per-address rate limit.
+
+**Staff endpoints** (`public_share:protect`, admin by default):
+
+- `GET /protected-folders` → switches, totals and every folder with creator, address (visitor folders), usage, last opened, expiry, lockout and whether it is present on the drive.
+- `POST /protected-folders` `{"name", "code", "existing": false}` → create a folder, or with `existing: true` protect a folder already at the top of the share.
+- `POST /protected-folders/{id}/code` `{"code"}`, `PATCH /protected-folders/{id}` `{"quota_bytes"}`.
+- `DELETE /protected-folders/{id}` removes the protection and **keeps** the files (they become ordinary public files); `?delete_files=true` deletes the folder.
+- `POST /protected-folders/sweep` → `{"removed_idle"}`: removes visitor folders not opened for `NAS_PUBLIC_PROTECTED_IDLE_DAYS` (default 30; 0 = never), recounts usage, purges expired grants. It also runs at most hourly when a folder is created. Records of folders missing from the drive are kept, so they stay protected if the drive comes back.
+
+The File manager lists protected folders with `"protected": true` in `GET /files/list` and refuses to rename or move them (400); deleting one there also drops its record. Switches: `public_protected_enabled` and `public_protected_visitor_create` in `GET/PUT /settings`. Audited (category `public_protected`): created, create_rejected, unlocked, unlock_failed (once per address, folder and window), locked_out, code_changed, quota_changed, removed, deleted, uploaded, folder_created, entry_renamed, entry_deleted, swept, toggle_changed.
 
 ## Public upload folder
 
@@ -264,7 +332,7 @@ Discovery is **read-only** and goes through the privileged helper; every respons
 - `GET /disks/{name}` → the block device and its children (partition/md/…).
 - `GET /disks/{name}/smart` → SMART health summary: `health` (`passed`/`failed`), model/serial/firmware, temperature, capacity and up to 12 attributes. Devices without SMART return `available: false` with the smartctl exit code, not an error.
 - `GET /disks/status` → `{"enabled", "available", "socket", "error", "removable_automount", "removable_mount_dir"}` (helper reachability probe; the UI shows an offline badge when it fails; the last two come from the helper itself, Phase 16).
-- `GET /disks/removable` (`disks:read`) → `{"automount", "devices": [{"name", "device", "label", "uuid", "fstype", "size_bytes", "state": "pending"|"mounted"|"failed"|"unsupported"|"ignored", "reason", "mountpoint"}]}`: every partition of a USB/removable disk from the helper's last pass, and why it is or is not mounted (Phase 16).
+- `GET /disks/removable` (`disks:read`) → `{"automount", "devices": [{"name", "device", "label", "uuid", "fstype", "size_bytes", "state": "pending"|"mounted"|"failed"|"unsupported"|"ignored", "reason", "mountpoint", "disk"}]}` (`disk` is the whole disk the partition is on): every partition of a USB/removable disk from the helper's last pass, and why it is or is not mounted (Phase 16).
 - `POST /disks/removable/rescan` (`disks:write`) → the same shape after an immediate pass that also retries earlier mount failures. Audited as `disk.removable_rescan`.
 - `GET /storage/volumes` → mounted volumes (`target`, `source`, `fs_type`, `options`, `used_bytes`, `avail_bytes`, `size_bytes`).
 - `GET /storage/raid` → `{"arrays": [{"name": "md0", "path": "/dev/md0", "level": "raid1", "state": "active", "size_bytes": ..., "active_disks": 2, "total_disks": 2, "sync_action": null, "degraded": false, "members": [{"device": "sdb1", "state": "active sync"}]}], "detail_scan": "..."}`.
@@ -278,6 +346,24 @@ Every action has a `…/preview` endpoint that shows the exact plan, data-loss w
 - `POST /disks/{name}/unmount/preview` — body `{"mountpoint": null}` resolves the device's current mount point when omitted (400 if it has several).
 - `POST /disks/{name}/unmount` — body `{"mountpoint": "/mnt/data", "confirm": true, "intent": "..."}`. The helper refuses when the device is not mounted at that exact mount point.
 - `POST /storage/raid/{name}/scrub/preview` and `POST /storage/raid/{name}/scrub` — body for the confirm call `{"confirm": true, "intent": "..."}`. Starts a **check** scrub only (`md/sync_action = check`; never `repair`), audited as `raid.scrub_started`.
+
+#### Formatting a USB disk (`disks:format`)
+
+Erases a whole USB/removable disk and creates one exFAT volume over it (MBR, or GPT above 2 TiB). `disks:format` is a separate permission, granted to the built-in admin role only; `disks:write` does not include it.
+
+- `POST /disks/removable/{name}/format/preview` — body `{"label": "Backup", "fstype": "exfat"}` (`name` is the whole disk, e.g. `sdb`; the label is 1-11 letters, digits, spaces, `_` or `-`, starting with a letter or digit; blank means `USB`; `exfat` is the only format). Returns `{"name", "device", "model", "serial", "size_bytes", "fstype", "label", "partition_table", "partitions": [{"name", "device", "fstype", "label", "size_bytes", "mountpoints", "used_bytes"}], "arrays": [{"name", "device", "array_name", "members"}], "blockers": [...], "warnings": [...], "intent"}`. `blockers` lists why it can't be formatted now:
+  - not a USB/removable disk;
+  - mounted by the system outside `NAS_REMOVABLE_MOUNT_DIR`;
+  - part of an active LVM/encrypted volume, or used as swap;
+  - holding an active RAID array that also uses another disk, or that is mounted, used as swap, listed in `/etc/fstab` or has LVM/encryption on top;
+  - listed in `/etc/fstab`;
+  - `mkfs.exfat` missing;
+  - a Files-page copy to or from it still running.
+
+  Stale RAID members from another NAS are **not** blockers: they are erased. Neither are RAID arrays the system started from this disk alone (udev assembles them on plug-in): they are listed in `arrays`, named in a warning, and stopped (`mdadm --stop`, then `--zero-superblock` on their members) before the disk is wiped. The `disk.formatted` audit entry lists them in `stopped_arrays`.
+- `POST /disks/removable/{name}/format` — body adds `"confirm": true`, `"confirm_name": "<name>"` (the disk name typed by the user) and the preview's `intent`. The checks are repeated. A blocker gives 409; a wrong name or a stale intent gives 400. The helper re-checks too, and refuses if the disk's serial or size no longer match the preview (a different drive on the same name).
+
+  NAS-managed mounts of the disk are unmounted first, then `wipefs`, `sfdisk` and `mkfs.exfat` run, and the new volume is auto-mounted. Returns `{"ok": true, "message": "Formatted /dev/sdb as exFAT (Backup); it is ready at /media/nas-manager/Backup", "details": {"partition", "uuid", "mountpoint", ...}}`. Audited as `disk.formatted` (with model, serial and what was erased), or `disk.action_failed`.
 
 The Samba page's `POST /samba/apply` integrates with the same helper (see above).
 
@@ -366,7 +452,7 @@ A connection describes how to reach one remote store. Non-secret settings go in 
 - `POST /remotes` (session) — `{"name", "provider", "config": {...}, "secrets": {...}}` → 201. Unknown fields, secrets sent in `config`, invalid hosts/URLs/keys, plain FTP/HTTP without `allow_insecure` → 400; duplicate name → 409.
 - `PATCH /remotes/{id}` (session) — `{"name"?, "config"?, "secrets"?}`. `config` keys merge over the stored ones; in `secrets` a missing key keeps the stored value, `null`/`""` clears it. Changing a Drive `client_id` drops the refresh token.
 - `DELETE /remotes/{id}` → 204; 409 while sync jobs use it.
-- `POST /remotes/{id}/test` → `{"ok": bool, "message": "..."}` (connect and list the base path; stored as `last_test_*` and audited as `remote.tested`).
+- `POST /remotes/{id}/test` → `{"ok": bool, "message": "..."}` (connect and list the base path; stored as `last_test_*` and audited as `remote.tested`). A failure is still 200 with `ok: false`; `message` is the actual reason: the server's reply or the network error (e.g. `Cannot reach nas.example:22: [Errno 111] Connection refused`, `FTP login refused by the server: 530 Login incorrect.`, `WebDAV server redirected the request (HTTP 301 …); use that address as the URL: …`, S3 error code and message), the expected and presented fingerprints for a changed SSH host key, or `Unexpected error: <type>: <text>` for anything else. Stored secret values are masked out of the message.
 - `GET /remotes/{id}/browse?path=backup` (`remotes:write`) → `{"path", "entries": [{"name", "path", "is_dir", "size", "modified"}], "rejected": 0}` (at most `NAS_REMOTE_BROWSE_LIMIT` entries).
 - `POST /remotes/sftp/host-key` (session) — `{"host", "port"}` → `{"host", "port", "key_type", "fingerprint": "SHA256:...", "host_key": "ssh-ed25519 AAAA..."}`. Compare the fingerprint with the server before storing `host_key`.
 - `POST /remotes/{id}/oauth/start` (session, Google Drive) → `{"authorization_url", "redirect_uri"}`. Needs `NAS_PUBLIC_BASE_URL` (else 500 explaining it). Open the URL in the browser; Google redirects to `GET /remotes/oauth/callback?state=&code=`, which stores the refresh token (encrypted) and redirects to `/remote-sync?oauth=connected` (or `?oauth=error&message=...`). The state is single-use, bound to the user who started the flow and valid for 10 minutes.
@@ -387,9 +473,10 @@ A job pairs a directory inside a managed file root with a folder on a connection
 ```
 
   `direction`: `push` (NAS → remote), `pull` (remote → NAS), `bidirectional`. `conflict_policy`: `keep_both` (default), `prefer_local`, `prefer_remote`. `delete_policy`: `ignore` (default; deletions are reported, never propagated) or `archive` (the other side's copy is moved into `.nas-sync-archive/job-<id>/<timestamp>/`). The local directory must exist inside a configured root (404 unknown root, 400 traversal/missing directory); remote paths are relative to the connection and may not contain `..`.
+  **USB destination (Phase 20):** send `"local_kind": "usb"` and `"drive_root"` (a plugged-in drive's mount folder, as listed by `GET /files/locations`) instead of `local_root`; `local_path` is then a folder inside the drive (empty = the whole drive). Needs `removable:write` as well (403 otherwise; also for any change to a job that already uses a USB drive). The job remembers the drive by the random id in its `.nas-manager-drive-id` file (written on first use), never by its mount folder: 404 when the drive is not plugged in, 400 when it is read-only (only `push` jobs may use a read-only drive that is already marked). Runs fail with "USB drive '<label>' is not connected" while it is unplugged and stop if it is pulled out mid-run. `.nas-manager-*` files are never synced, in either direction.
   **Confirmation:** creating or changing a job so that it is enabled, two-way, archives deletions or uses a `prefer_*` policy returns `400 confirmation_required` with `details.warnings` (human-readable risks) unless the body has `confirm: true`. Risks already accepted are not asked again.
-- `GET /sync-jobs`, `GET /sync-jobs/{id}` → job objects (plus `next_run_at`, `last_run_at`, `last_status`).
-- `PATCH /sync-jobs/{id}` — any subset of the create fields (+ `confirm`). Changing the connection, local root/path or remote path resets the job's per-file sync records; changing those or the direction is refused while a run is active (409). `"schedule_minutes": null` makes the job manual-only.
+- `GET /sync-jobs`, `GET /sync-jobs/{id}` → job objects (plus `next_run_at`, `last_run_at`, `last_status`, and `local_kind`, `local_drive_label`, `local_available` (the folder can be reached now), `local_description` (e.g. `USB: Backup / photos (not connected)`) and `local_drive_root` (a USB job's drive's current mount folder, or null)).
+- `PATCH /sync-jobs/{id}` — any subset of the create fields (+ `confirm`). Leave the location fields out to keep the destination (a USB job can be edited while its drive is unplugged); send `local_path` alone to pick another folder on the same drive (the drive must be plugged in). Changing the connection, local destination or remote path resets the job's per-file sync records; changing those or the direction is refused while a run is active (409). `"schedule_minutes": null` makes the job manual-only.
 - `DELETE /sync-jobs/{id}` → 204 (job, sync records and history only; never touches files). 409 while a run is active.
 - `POST /sync-jobs/{id}/run` — `{"dry_run": false, "override_deletion_guard": false, "confirm": false}` → 202 with the queued run. 409 if the job already has a queued/running run. `override_deletion_guard` needs `confirm: true`.
 - `GET /sync-jobs/{id}/runs?limit=20` → newest first.
@@ -436,7 +523,7 @@ Permissions: `media:read` (browse), `media:write` (upload to and delete from you
 - `GET /media/items/{id}/thumbnail?size=small|large` → `image/webp` (320/1280 px, upright), `Cache-Control: private, max-age=86400`. Rendered on demand if the worker has not yet; 404 when none can be made (`details.thumb_state`).
 - `GET /media/items/{id}/original[?download=true]` → the file with its allowlisted type (never sniffed; SVG and HTML are not media types here), `Range` supported, `Content-Disposition: inline` (or `attachment` with `download=true`, which is audited as `media.item_downloaded`).
 - `DELETE /media/items/{id}` (`media:write`, owner of the personal library) → 204: deletes the file and its index row. Shared-library items → 403.
-- `POST /media/upload` (`media:write`) — multipart `file`, optional `path` (folder inside your library, ≤ 8 levels, no hidden parts) and `taken_at` (ISO; picks the default `YYYY/MM` folder and sets the file's mtime) → 201 `MediaItem`. Only allowlisted photo/video extensions (400 otherwise); size capped by `NAS_MAX_UPLOAD_BYTES`; never overwrites.
+- `POST /media/upload` (`media:write`) — multipart `file`, optional `path` (folder inside your library, ≤ 8 levels, no hidden parts) and `taken_at` (ISO; picks the default `YYYY/MM` folder and sets the file's mtime) → 201 `MediaItem`. Only allowlisted photo/video extensions (400 otherwise); size capped by `NAS_MAX_UPLOAD_BYTES`; never overwrites. With `album_id` (one of your albums; 404 otherwise, before anything is stored) the file is stored in `Albums/<album name>/` (slashes and control characters become `-`, leading dots are dropped, `Album <id>` when nothing is left), `path` is ignored, and the item is added to the album (audited as `media.album_items_changed`).
 
 **Mobile synchronization**
 
@@ -482,15 +569,20 @@ Audited: `media.transcode_requested`; failed transcodes write `media.transcode_f
 
 ## System monitoring (Phase 10, `system:read`)
 
-- `GET /monitoring/overview` returns `{"enabled", "summary": <same shape as /system/summary>, "checks": [check…], "alerts": <alert summary>}`. The summary covers the data dir and every managed file root.
+- `GET /monitoring/overview` returns `{"enabled", "summary": <same shape as /system/summary>, "checks": [check…], "alerts": <alert summary>, "restartable_units": [unit…]}`. `restartable_units` lists the NAS Manager units the restart endpoint below accepts; it is empty when the helper is disabled. The summary covers the data dir and every managed file root.
 - `GET /monitoring/history?range=1h|6h|24h|7d` returns `{"range", "bucket_seconds", "sample_seconds", "points": [{"at", "cpu_percent", "cpu_percent_max", "memory_percent", "swap_percent", "load_per_core", "net_sent_bps", "net_recv_bps", "disks": {"<path>": percent}}]}`.
   - Buckets are 1/2/5/30 minutes.
   - Network rates are `null` for the first sample and across counter resets (reboots).
   - Any other range returns 422.
 - `GET /monitoring/processes?sort=cpu|memory&limit=1-500` returns `[{"pid", "name", "username", "status", "cpu_percent", "memory_percent", "memory_rss", "started_at"}]`. `limit` defaults to `NAS_MONITOR_PROCESS_LIMIT`. **Command lines are never returned.**
-- `GET /monitoring/services` returns the worker's latest `systemctl show` snapshot: `[{"unit", "status": ok|warning|critical|unknown, "summary", "description", "load_state", "active_state", "sub_state", "unit_file_state", "active_since", "checked_at"}]`.
+- `GET /monitoring/services` returns the worker's latest `systemctl show` snapshot: `[{"unit", "status": ok|warning|critical|unknown, "summary", "description", "load_state", "active_state", "sub_state", "unit_file_state", "active_since", "checked_at", "restartable"}]`.
   - `unknown` means not installed, systemctl unavailable, or no D-Bus.
   - `critical` means `failed` or `inactive`.
+- `POST /monitoring/services/{unit}/restart` with `{"confirm": true}` queues `systemctl restart --no-block` for `nas-manager.service`, `nas-manager-worker.service` or `nas-manager-helper.service` through the privileged helper, and returns `{"ok", "message", "details": {"unit", "queued"}}`.
+  - Needs `system:write` from a signed-in session; API tokens get 403.
+  - Any other unit, or a missing `confirm`, returns 400. A helper that is disabled or not answering returns 503.
+  - Audited as `system.service_restart_requested` or `system.service_restart_failed`.
+  - The reply arrives before the unit stops, even for the web app itself. The service list shows the new state at the worker's next check (about a minute).
   - `warning` means activating or deactivating.
 - `GET /monitoring/raid` returns `{"available", "error", "arrays": [<Phase 5 RaidArray>]}`, read live from `/proc/mdstat`.
 - `GET /monitoring/checks?kind=service|raid|smart|helper` returns `[{"key", "kind", "target", "status", "summary", "details", "checked_at"}]`.

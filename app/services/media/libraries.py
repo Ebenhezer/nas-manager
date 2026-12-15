@@ -41,7 +41,7 @@ from app.models.media import (
     SCAN_QUEUED,
     THUMB_PENDING,
 )
-from app.services import audit, files
+from app.services import audit, files, folder_access
 
 PERMISSION_READ = "media:read"
 PERMISSION_WRITE = "media:write"
@@ -67,6 +67,22 @@ class MediaActor:
 # ---------------------------------------------------------------------------
 # Paths
 # ---------------------------------------------------------------------------
+
+
+def private_folders(
+    session: Session, settings: Settings, library: MediaLibrary
+) -> folder_access.Scope | None:
+    """Phase 22: for a shared library inside a NAS root, a scope that can't
+    open any private or shared folder from the Files page, so the gallery
+    never indexes, lists or changes them. ``None`` for personal libraries."""
+    if library.kind != LIBRARY_SHARED:
+        return None
+    try:
+        root = files.resolve_root(settings, library.root)
+    except NotFoundError:
+        return None
+    nobody = folder_access.Viewer(user_id=None, group_ids=frozenset(), is_admin=False)
+    return folder_access.Scope(session, settings, nobody, folder_access.location_of(settings, root))
 
 
 def library_path(settings: Settings, library: MediaLibrary) -> Path:

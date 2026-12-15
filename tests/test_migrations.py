@@ -106,7 +106,7 @@ def test_current_revision_reports_diverged_rows(migrated_settings: Settings) -> 
         with db.engine.begin() as connection:
             connection.execute(text("INSERT INTO alembic_version (version_num) VALUES ('zzz')"))
         current = get_current_revision(db.engine)
-        assert current == "0015,zzz"
+        assert current == "0022,zzz"
         assert current != get_head_revision(migrated_settings)
     finally:
         db.dispose()
@@ -146,7 +146,7 @@ def test_alembic_cli_runs_from_project_root_and_creates_state_dir(
         timeout=60,
         check=False,
     )
-    assert "0015" in current.stdout + current.stderr
+    assert "0022" in current.stdout + current.stderr
 
 
 def test_phase7_downgrade_and_reupgrade(settings: Settings) -> None:
@@ -344,7 +344,7 @@ def test_phase12_downgrade_and_reupgrade(settings: Settings) -> None:
         assert "config_import_runs" not in inspect(db.engine).get_table_names()
         assert grants(db) == set()
         upgrade_to_head(settings)
-        assert get_current_revision(db.engine) == "0015"
+        assert get_current_revision(db.engine) == "0022"
         assert len(grants(db)) == 2
     finally:
         db.dispose()
@@ -375,7 +375,7 @@ def test_phase13_downgrade_and_reupgrade(settings: Settings) -> None:
         assert "syslog_destinations" not in inspector.get_table_names()
         assert "chain_hash" not in {c["name"] for c in inspector.get_columns("audit_events")}
         upgrade_to_head(settings)
-        assert get_current_revision(db.engine) == "0015"
+        assert get_current_revision(db.engine) == "0022"
         with db.engine.connect() as connection:
             count = connection.execute(text("SELECT count(*) FROM audit_events")).scalar_one()
         assert count == 1
@@ -393,7 +393,7 @@ def test_phase14_downgrade_and_reupgrade(settings: Settings) -> None:
         command.downgrade(alembic_config(settings), "0013")
         assert "media_favorites" not in inspect(db.engine).get_table_names()
         upgrade_to_head(settings)
-        assert get_current_revision(db.engine) == "0015"
+        assert get_current_revision(db.engine) == "0022"
     finally:
         db.dispose()
 
@@ -427,6 +427,255 @@ def test_phase16_downgrade_and_reupgrade(settings: Settings) -> None:
         assert "file_transfers" not in inspect(db.engine).get_table_names()
         assert grants(db) == set()
         upgrade_to_head(settings)
-        assert get_current_revision(db.engine) == "0015"
+        assert get_current_revision(db.engine) == "0022"
+    finally:
+        db.dispose()
+
+
+def test_phase17_downgrade_and_reupgrade(settings: Settings) -> None:
+    """0016 grants public_share:* to admin and public_share:read to operator."""
+    from sqlalchemy import text
+
+    def grants(db: Database) -> set[tuple[str, str]]:
+        with db.engine.connect() as connection:
+            rows = connection.execute(
+                text(
+                    "SELECT r.name, p.permission FROM role_permissions p "
+                    "JOIN roles r ON r.id = p.role_id WHERE p.permission LIKE 'public_share:%'"
+                )
+            ).all()
+        return {(row[0], row[1]) for row in rows}
+
+    settings.ensure_directories()
+    upgrade_to_head(settings)
+    db = Database(settings.resolved_database_url)
+    try:
+        assert grants(db) == {
+            ("admin", "public_share:read"),
+            ("admin", "public_share:write"),
+            ("admin", "public_share:protect"),  # 0018
+            ("operator", "public_share:read"),
+        }
+        command.downgrade(alembic_config(settings), "0015")
+        assert grants(db) == set()
+        upgrade_to_head(settings)
+        assert get_current_revision(db.engine) == "0022"
+        assert len(grants(db)) == 4
+    finally:
+        db.dispose()
+
+
+def test_phase18_downgrade_and_reupgrade(settings: Settings) -> None:
+    """0017 adds where each public upload was stored; rows survive the trip."""
+    from sqlalchemy import text
+
+    settings.ensure_directories()
+    upgrade_to_head(settings)
+    db = Database(settings.resolved_database_url)
+    try:
+        columns = {c["name"] for c in inspect(db.engine).get_columns("public_upload_files")}
+        assert {"location", "stored_path"} <= columns
+        with db.engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO public_upload_files (uploader_key, filename, size_bytes) "
+                    "VALUES ('ip:1.2.3.4', 'a.txt', 1)"
+                )
+            )
+        command.downgrade(alembic_config(settings), "0016")
+        columns = {c["name"] for c in inspect(db.engine).get_columns("public_upload_files")}
+        assert "location" not in columns
+        upgrade_to_head(settings)
+        assert get_current_revision(db.engine) == "0022"
+        with db.engine.connect() as connection:
+            row = connection.execute(
+                text("SELECT location, stored_path FROM public_upload_files")
+            ).one()
+        assert tuple(row) == (None, None)
+    finally:
+        db.dispose()
+
+
+def test_phase19_downgrade_and_reupgrade(settings: Settings) -> None:
+    """0018 adds the protected-folder tables and grants public_share:protect to admin."""
+    from sqlalchemy import inspect, text
+
+    settings.ensure_directories()
+    upgrade_to_head(settings)
+    db = Database(settings.resolved_database_url)
+
+    def protect_grants() -> set[str]:
+        with db.engine.connect() as connection:
+            return {
+                row[0]
+                for row in connection.execute(
+                    text(
+                        "SELECT r.name FROM role_permissions p JOIN roles r ON r.id = p.role_id "
+                        "WHERE p.permission = 'public_share:protect'"
+                    )
+                )
+            }
+
+    try:
+        tables = set(inspect(db.engine).get_table_names())
+        assert {"protected_folders", "protected_folder_grants"} <= tables
+        assert protect_grants() == {"admin"}
+        command.downgrade(alembic_config(settings), "0017")
+        tables = set(inspect(db.engine).get_table_names())
+        assert "protected_folders" not in tables
+        assert "protected_folder_grants" not in tables
+        assert protect_grants() == set()
+        upgrade_to_head(settings)
+        assert get_current_revision(db.engine) == "0022"
+        assert protect_grants() == {"admin"}
+    finally:
+        db.dispose()
+
+
+def test_phase20_downgrade_and_reupgrade(settings: Settings) -> None:
+    """0019 adds the USB destination columns to sync_jobs; a downgrade drops
+    USB jobs (they cannot be expressed without them) and keeps NAS jobs."""
+    from sqlalchemy import inspect, text
+
+    settings.ensure_directories()
+    upgrade_to_head(settings)
+    db = Database(settings.resolved_database_url)
+
+    def columns() -> set[str]:
+        return {column["name"] for column in inspect(db.engine).get_columns("sync_jobs")}
+
+    try:
+        assert {"local_kind", "local_drive_id", "local_drive_label"} <= columns()
+        with db.engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO remote_connections (id, name, provider, config) "
+                    "VALUES (1, 'r', 'sftp', '{}')"
+                )
+            )
+            for job_id, kind in ((1, "nas"), (2, "usb")):
+                connection.execute(
+                    text(
+                        "INSERT INTO sync_jobs (id, name, connection_id, local_kind, local_root, "
+                        "direction) VALUES (:id, :name, 1, :kind, '/srv', 'pull')"
+                    ),
+                    {"id": job_id, "name": f"job{job_id}", "kind": kind},
+                )
+            connection.execute(
+                text(
+                    "INSERT INTO sync_runs (job_id, status, trigger) "
+                    "VALUES (2, 'succeeded', 'manual')"
+                )
+            )
+        command.downgrade(alembic_config(settings), "0018")
+        assert "local_kind" not in columns()
+        with db.engine.connect() as connection:
+            assert connection.execute(text("SELECT id FROM sync_jobs")).scalars().all() == [1]
+            assert connection.execute(text("SELECT count(*) FROM sync_runs")).scalar() == 0
+        upgrade_to_head(settings)
+        assert get_current_revision(db.engine) == "0022"
+        with db.engine.connect() as connection:
+            kinds = connection.execute(text("SELECT local_kind FROM sync_jobs")).scalars().all()
+        assert kinds == ["nas"]
+    finally:
+        db.dispose()
+
+
+def test_disks_format_permission_downgrade_and_reupgrade(settings: Settings) -> None:
+    """0020 grants disks:format to admin only (operators never erase drives)."""
+    from sqlalchemy import text
+
+    settings.ensure_directories()
+    upgrade_to_head(settings)
+    db = Database(settings.resolved_database_url)
+
+    def format_grants() -> set[str]:
+        with db.engine.connect() as connection:
+            return {
+                row[0]
+                for row in connection.execute(
+                    text(
+                        "SELECT r.name FROM role_permissions p JOIN roles r ON r.id = p.role_id "
+                        "WHERE p.permission = 'disks:format'"
+                    )
+                )
+            }
+
+    try:
+        assert format_grants() == {"admin"}
+        command.downgrade(alembic_config(settings), "0019")
+        assert format_grants() == set()
+        upgrade_to_head(settings)
+        assert get_current_revision(db.engine) == "0022"
+        assert format_grants() == {"admin"}
+    finally:
+        db.dispose()
+
+
+def test_folder_access_tables_downgrade_and_reupgrade(settings: Settings) -> None:
+    """0021 adds the private-folder tables and grants files:admin to admin only."""
+    from sqlalchemy import inspect, text
+
+    settings.ensure_directories()
+    upgrade_to_head(settings)
+    db = Database(settings.resolved_database_url)
+
+    def admin_grants() -> set[str]:
+        with db.engine.connect() as connection:
+            return {
+                row[0]
+                for row in connection.execute(
+                    text(
+                        "SELECT r.name FROM role_permissions p JOIN roles r ON r.id = p.role_id "
+                        "WHERE p.permission = 'files:admin'"
+                    )
+                )
+            }
+
+    def tables() -> set[str]:
+        return set(inspect(db.engine).get_table_names())
+
+    try:
+        assert admin_grants() == {"admin"}
+        assert {"folder_rules", "folder_rule_grants"} <= tables()
+        command.downgrade(alembic_config(settings), "0020")
+        db.engine.dispose()
+        assert admin_grants() == set()
+        assert not {"folder_rules", "folder_rule_grants"} & tables()
+        upgrade_to_head(settings)
+        assert get_current_revision(db.engine) == "0022"
+        assert admin_grants() == {"admin"}
+    finally:
+        db.dispose()
+
+
+def test_shared_folders_permission_downgrade_and_reupgrade(settings: Settings) -> None:
+    """0022 grants files:shared to every seeded role."""
+    from sqlalchemy import text
+
+    settings.ensure_directories()
+    upgrade_to_head(settings)
+    db = Database(settings.resolved_database_url)
+
+    def holders() -> set[str]:
+        with db.engine.connect() as connection:
+            return {
+                row[0]
+                for row in connection.execute(
+                    text(
+                        "SELECT r.name FROM role_permissions p JOIN roles r ON r.id = p.role_id "
+                        "WHERE p.permission = 'files:shared'"
+                    )
+                )
+            }
+
+    try:
+        assert holders() == {"admin", "operator", "viewer"}
+        command.downgrade(alembic_config(settings), "0021")
+        db.engine.dispose()
+        assert holders() == set()
+        upgrade_to_head(settings)
+        assert get_current_revision(db.engine) == "0022"
+        assert holders() == {"admin", "operator", "viewer"}
     finally:
         db.dispose()
