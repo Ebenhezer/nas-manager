@@ -24,7 +24,7 @@ PublicUploadGuard          POST /public/uploads admission before the body is rea
    │              app/schemas/*      Pydantic request/response models
    │
    └── /           app/web/*         Jinja2 templates + static assets
-                                     (Bootstrap vendored, modular ES JavaScript)
+                                     (Bootstrap + DataTables vendored, modular ES JavaScript)
 ```
 
 Rules: routes validate and delegate; services hold logic and talk to the OS or database; schemas define the API contract; models define persistence. Background work runs in a separate worker process (`app/worker/`, Phase 7) that claims jobs from the database; the web process only records intent.

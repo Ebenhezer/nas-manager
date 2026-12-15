@@ -1564,3 +1564,18 @@ body.mx-lightbox-open {
     white-space: nowrap;
   }
 }
+
+/* DataTables (long tables): give the search, length and paging rows the card's
+   padding; the table itself stays flush with the card edges like the others. */
+.card .dt-container > .dt-layout-row:not(.dt-layout-table) {
+  margin-top: 0 !important;
+  padding: 0.5rem 1rem;
+}
+
+.card .dt-container > .dt-layout-table {
+  margin-top: 0 !important;
+}
+
+.modal .dt-container > .dt-layout-row:first-child {
+  margin-top: 0 !important;
+}

@@ -1,4 +1,5 @@
 import { apiFetch, getJson } from "./api.js";
+import { dataTable, sortKey } from "./datatable.js";
 
 const root = document.getElementById("config-root");
 const canImport = root.dataset.canImport === "true";
@@ -6,6 +7,10 @@ const banner = document.getElementById("error-banner");
 const infoBanner = document.getElementById("info-banner");
 
 const state = { document: null, sourceName: "", passphrase: "", mode: "merge" };
+// The import history card only renders for users who may import.
+const historyTable = canImport
+  ? dataTable(document.getElementById("history-table"), { emptyText: "No imports yet.", order: [[0, "desc"]] })
+  : null;
 
 function $(id) {
   return document.getElementById(id);
@@ -241,22 +246,13 @@ function changeSummary(sections) {
 
 async function loadHistory() {
   if (!canImport) return;
-  const runs = await getJson("/api/v1/config/imports");
-  const body = $("history-body");
-  body.replaceChildren();
-  if (runs.length === 0) {
-    const tr = document.createElement("tr");
-    const td = cell("No imports yet.", "text-body-secondary");
-    td.colSpan = 8;
-    tr.append(td);
-    body.append(tr);
-    return;
-  }
+  const runs = await getJson("/api/v1/config/imports?limit=200");
+  const rows = [];
   const latestApplied = runs.find((run) => run.status === "applied");
   for (const run of runs) {
     const tr = document.createElement("tr");
-    tr.append(cell(String(run.id)));
-    tr.append(cell(when(run.created_at)));
+    tr.append(sortKey(cell(String(run.id)), run.id));
+    tr.append(sortKey(cell(when(run.created_at)), run.created_at));
     tr.append(cell(run.actor_username));
     tr.append(cell(run.mode));
     tr.append(cell(run.source_name || "–", "small text-break"));
@@ -291,8 +287,9 @@ async function loadHistory() {
       actions.append(btn);
     }
     tr.append(actions);
-    body.append(tr);
+    rows.push(tr);
   }
+  historyTable.setRows(rows);
 }
 
 setupExport();

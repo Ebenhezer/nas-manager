@@ -1,10 +1,14 @@
 import { apiFetch } from "./api.js";
+import { dataTable, sortKey } from "./datatable.js";
 import { formatBytes } from "./format.js";
 
 const banner = document.getElementById("error-banner");
 const statusCard = document.getElementById("status-card");
 const uploadersBody = document.getElementById("uploaders-body");
-const filesBody = document.getElementById("files-body");
+const filesTable = dataTable(document.getElementById("files-table"), {
+  emptyText: "No files.",
+  order: [[5, "desc"]],
+});
 const filesTotal = document.getElementById("files-total");
 const fileFilter = document.getElementById("file-filter");
 const cleanupBtn = document.getElementById("cleanup-btn");
@@ -132,23 +136,17 @@ function renderUploaders(uploaders) {
   }
 }
 
-function renderFiles(files, total) {
-  filesBody.replaceChildren();
-  filesTotal.textContent = `${String(files.length)} of ${String(total)} files shown`;
-  if (files.length === 0) {
-    const row = document.createElement("tr");
-    row.append(cell("No files.", "text-body-secondary"));
-    filesBody.append(row);
-    return;
-  }
+function renderFiles(files, total, { resetPaging = false } = {}) {
+  filesTotal.textContent = `${String(files.length)} of ${String(total)} files loaded`;
+  const rows = [];
   for (const file of files) {
     const row = document.createElement("tr");
     row.append(cell(file.uploader_key));
     row.append(cell(file.filename));
     row.append(cell(file.available ? file.location : `${file.location} (not connected)`));
-    row.append(cell(formatBytes(file.size_bytes)));
+    row.append(sortKey(cell(formatBytes(file.size_bytes)), file.size_bytes));
     row.append(cell(file.ip_address ?? ""));
-    row.append(cell(file.created_at));
+    row.append(sortKey(cell(file.created_at), file.created_at));
     if (canWrite) {
       const actions = document.createElement("td");
       actions.className = "text-end";
@@ -164,8 +162,17 @@ function renderFiles(files, total) {
       actions.append(del);
       row.append(actions);
     }
-    filesBody.append(row);
+    rows.push(row);
   }
+  filesTable.setRows(rows, { resetPaging });
+}
+
+/** Files for the uploader picked in the filter (all when none). */
+async function loadFiles(options) {
+  const params = new URLSearchParams({ limit: "500" });
+  if (fileFilter.value) params.set("uploader_key", fileFilter.value);
+  const page = await apiFetch(`/api/v1/public/uploads/files?${params.toString()}`);
+  renderFiles(page.files, page.total, options);
 }
 
 async function refresh() {
@@ -175,8 +182,7 @@ async function refresh() {
     renderStatus(status);
     renderUploaders(status.uploaders);
     updateFilter(status.uploaders);
-    const page = await apiFetch("/api/v1/public/uploads/files");
-    renderFiles(page.files, page.total);
+    await loadFiles();
   } catch (error) {
     showError(error.message);
   }
@@ -201,10 +207,8 @@ function updateFilter(uploaders) {
 }
 
 fileFilter.addEventListener("change", async () => {
-  const query = fileFilter.value ? `?uploader_key=${encodeURIComponent(fileFilter.value)}` : "";
   try {
-    const page = await apiFetch(`/api/v1/public/uploads/files${query}`);
-    renderFiles(page.files, page.total);
+    await loadFiles({ resetPaging: true });
   } catch (error) {
     showError(error.message);
   }

@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Remote sync · {{ app_name }}{% endblock %}
+{% block head_extra %}{% include "_datatables_css.html" %}{% endblock %}
 {% block content %}
 <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-4">
   <h1 class="h3 mb-0">Remote sync</h1>
@@ -62,7 +63,7 @@
   <div class="card mb-4 d-none" id="history-card">
     <div class="card-header" id="history-title">Run history</div>
     <div class="table-responsive">
-      <table class="table table-sm table-striped align-middle mb-0">
+      <table class="table table-sm table-striped align-middle mb-0" id="runs-table">
         <thead>
           <tr>
             <th>#</th>
@@ -76,7 +77,7 @@
             <th>Errors</th>
             <th>Transferred</th>
             <th>Finished</th>
-            <th class="text-end">Details</th>
+            <th class="text-end no-sort">Details</th>
           </tr>
         </thead>
         <tbody id="runs-body"></tbody>
@@ -119,11 +120,12 @@
         <p id="run-modal-status" class="mb-2"></p>
         <p id="run-modal-counts" class="small text-body-secondary"></p>
         <div class="table-responsive">
-          <table class="table table-sm mb-0">
+          <table class="table table-sm mb-0" id="run-modal-table">
             <thead><tr><th>Action</th><th>Path</th><th>Why</th></tr></thead>
             <tbody id="run-modal-actions"></tbody>
           </table>
         </div>
+        <p id="run-modal-truncated" class="small text-body-secondary mt-2 mb-0 d-none">The list was truncated.</p>
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button>
@@ -258,5 +260,6 @@
 {% endif %}
 {% endblock %}
 {% block scripts %}
+{% include "_datatables_js.html" %}
 <script type="module" src="{{ url_for('static', path='js/remote_sync.js') }}"></script>
 {% endblock %}

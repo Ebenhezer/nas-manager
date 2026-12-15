@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Alerts · {{ app_name }}{% endblock %}
+{% block head_extra %}{% include "_datatables_css.html" %}{% endblock %}
 {% block content %}
 <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-4">
   <h1 class="h3 mb-0">Alerts</h1>
@@ -13,7 +14,7 @@
   <div class="card mb-4">
     <div class="card-header">Active alerts</div>
     <div class="table-responsive">
-      <table class="table table-striped align-middle mb-0">
+      <table class="table table-striped align-middle mb-0" id="active-table">
         <thead>
           <tr>
             <th>Severity</th>
@@ -21,7 +22,7 @@
             <th>Alert</th>
             <th>Since</th>
             <th>Acknowledged</th>
-            {% if can('system:write') %}<th class="text-end">Actions</th>{% endif %}
+            {% if can('system:write') %}<th class="text-end no-sort">Actions</th>{% endif %}
           </tr>
         </thead>
         <tbody id="active-body"></tbody>
@@ -32,7 +33,7 @@
   <div class="card mb-4">
     <div class="card-header">Recently resolved</div>
     <div class="table-responsive">
-      <table class="table table-sm table-striped align-middle mb-0">
+      <table class="table table-sm table-striped align-middle mb-0" id="history-table">
         <thead>
           <tr><th>Severity</th><th>Alert</th><th>Fired</th><th>Resolved</th></tr>
         </thead>
@@ -252,5 +253,6 @@
 </div>
 {% endblock %}
 {% block scripts %}
+{% include "_datatables_js.html" %}
 <script type="module" src="{{ url_for('static', path='js/alerts.js') }}"></script>
 {% endblock %}

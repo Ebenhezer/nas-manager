@@ -317,4 +317,4 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/login   # 200
 
 ## Dependency pinning
 
-`requirements.txt` is the full pinned runtime set, generated in a clean virtualenv with `pip freeze`. Regenerate it the same way after changing a dependency, then scan it: `.venv/bin/pip-audit -r requirements.txt` (pinned in `requirements-dev.txt`; needs network access to PyPI/OSV). Phase 14 found no known vulnerabilities in either requirements file. `requirements-dev.txt` adds test and lint tooling. Bootstrap 5.3.8 is vendored in `app/web/static/vendor/bootstrap/` (license included).
+`requirements.txt` is the full pinned runtime set, generated in a clean virtualenv with `pip freeze`. Regenerate it the same way after changing a dependency, then scan it: `.venv/bin/pip-audit -r requirements.txt` (pinned in `requirements-dev.txt`; needs network access to PyPI/OSV). Phase 14 found no known vulnerabilities in either requirements file. `requirements-dev.txt` adds test and lint tooling. Bootstrap 5.3.8 is vendored in `app/web/static/vendor/bootstrap/` and DataTables 3.1.8 in `app/web/static/vendor/datatables/` (licenses included).

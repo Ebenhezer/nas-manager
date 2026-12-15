@@ -1,4 +1,5 @@
 import { apiFetch } from "./api.js";
+import { dataTable, sortKey } from "./datatable.js";
 import { formatBytes } from "./format.js";
 
 const root = document.getElementById("remote-sync-root");
@@ -8,6 +9,13 @@ const infoBanner = document.getElementById("info-banner");
 const workerBadge = document.getElementById("worker-badge");
 const connectionsBody = document.getElementById("connections-body");
 const jobsBody = document.getElementById("jobs-body");
+const runsTable = dataTable(document.getElementById("runs-table"), {
+  emptyText: "No runs yet.",
+  order: [[0, "desc"]],
+});
+const runActionsTable = dataTable(document.getElementById("run-modal-table"), {
+  emptyText: "Nothing to list.",
+});
 
 const state = { providers: [], connections: [], jobs: [], status: null, historyJob: null };
 
@@ -667,7 +675,7 @@ async function queueRun(job, dryRun) {
 // Runs
 // --------------------------------------------------------------------------
 
-function renderRunModal(run, title) {
+function renderRunModal(run, title, { resetPaging = false } = {}) {
   document.getElementById("run-modal-title").textContent = title;
   const status = document.getElementById("run-modal-status");
   status.replaceChildren(badge(run.status, STATUS_KIND[run.status] || "secondary"));
@@ -679,33 +687,29 @@ function renderRunModal(run, title) {
   document.getElementById("run-modal-counts").textContent =
     `${verb}: ${run.uploaded} up, ${run.downloaded} down, ${run.conflicts} conflicts, ` +
     `${run.archived} archived, ${run.skipped} skipped, ${run.errors} errors, ${formatBytes(run.bytes_transferred)}`;
-  const body = document.getElementById("run-modal-actions");
-  body.replaceChildren();
   const summary = run.summary || {};
-  const rows = run.dry_run ? summary.actions || [] : summary.problems || [];
-  for (const item of rows) {
+  const items = run.dry_run ? summary.actions || [] : summary.problems || [];
+  const rows = [];
+  for (const item of items) {
     const tr = document.createElement("tr");
     tr.append(cell(item.kind ? `${item.op} (${item.kind})` : item.op));
     tr.append(cell(item.path, "text-break"));
     tr.append(cell(item.message || item.reason || ""));
-    body.append(tr);
+    rows.push(tr);
   }
   for (const item of summary.rejected || []) {
     const tr = document.createElement("tr");
     tr.append(cell(`rejected (${item.side})`), cell(item.path, "text-break"), cell(item.reason));
-    body.append(tr);
+    rows.push(tr);
   }
-  if (summary.truncated) {
-    const tr = document.createElement("tr");
-    tr.append(cell("…list truncated", "text-body-secondary"));
-    body.append(tr);
-  }
+  runActionsTable.setRows(rows, { resetPaging });
+  document.getElementById("run-modal-truncated").classList.toggle("d-none", !summary.truncated);
 }
 
 async function watchRun(runId, title) {
   const modal = bootstrap.Modal.getOrCreateInstance(document.getElementById("run-modal"));
   let run = await apiFetch(`/api/v1/sync-runs/${runId}`);
-  renderRunModal(run, title);
+  renderRunModal(run, title, { resetPaging: true });
   modal.show();
   const element = document.getElementById("run-modal");
   while (["queued", "running"].includes(run.status) && element.classList.contains("show")) {
@@ -716,18 +720,18 @@ async function watchRun(runId, title) {
 }
 
 async function showHistory(job) {
+  const sameJob = state.historyJob && state.historyJob.id === job.id;
   state.historyJob = job;
   document.getElementById("history-card").classList.remove("d-none");
   document.getElementById("history-title").textContent = `Run history · ${job.name}`;
   const [runs, conflicts] = await Promise.all([
-    apiFetch(`/api/v1/sync-jobs/${job.id}/runs`),
+    apiFetch(`/api/v1/sync-jobs/${job.id}/runs?limit=200`),
     apiFetch(`/api/v1/sync-jobs/${job.id}/conflicts`),
   ]);
-  const body = document.getElementById("runs-body");
-  body.replaceChildren();
+  const rows = [];
   for (const run of runs) {
     const tr = document.createElement("tr");
-    tr.append(cell(String(run.id)));
+    tr.append(sortKey(cell(String(run.id)), run.id));
     const status = document.createElement("td");
     status.append(badge(run.status, STATUS_KIND[run.status] || "secondary"));
     tr.append(status);
@@ -735,8 +739,8 @@ async function showHistory(job) {
     for (const key of ["uploaded", "downloaded", "conflicts", "archived", "skipped", "errors"]) {
       tr.append(cell(String(run[key])));
     }
-    tr.append(cell(formatBytes(run.bytes_transferred)));
-    tr.append(cell(when(run.finished_at)));
+    tr.append(sortKey(cell(formatBytes(run.bytes_transferred)), run.bytes_transferred));
+    tr.append(sortKey(cell(when(run.finished_at)), run.finished_at));
     const actions = document.createElement("td");
     actions.className = "text-end text-nowrap";
     actions.append(button("Details", "secondary", () => watchRun(run.id, `Run #${run.id}`)));
@@ -749,8 +753,9 @@ async function showHistory(job) {
       );
     }
     tr.append(actions);
-    body.append(tr);
+    rows.push(tr);
   }
+  runsTable.setRows(rows, { resetPaging: !sameJob });
   const list = document.getElementById("conflicts-list");
   list.replaceChildren();
   if (conflicts.length === 0) {

@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Public uploads · {{ app_name }}{% endblock %}
+{% block head_extra %}{% include "_datatables_css.html" %}{% endblock %}
 {% block content %}
 <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-4">
   <h1 class="h3 mb-0">Public uploads</h1>
@@ -58,7 +59,7 @@
     </select>
   </div>
   <div class="table-responsive">
-    <table class="table table-striped align-middle mb-0">
+    <table class="table table-striped align-middle mb-0" id="files-table">
       <thead>
         <tr>
           <th>Uploader</th>
@@ -67,7 +68,7 @@
           <th>Size</th>
           <th>IP</th>
           <th>Uploaded</th>
-          {% if can('uploads:write') %}<th class="text-end">Actions</th>{% endif %}
+          {% if can('uploads:write') %}<th class="text-end no-sort">Actions</th>{% endif %}
         </tr>
       </thead>
       <tbody id="files-body"></tbody>
@@ -79,5 +80,6 @@
 </div>
 {% endblock %}
 {% block scripts %}
+{% include "_datatables_js.html" %}
 <script type="module" src="{{ url_for('static', path='js/uploads.js') }}"></script>
 {% endblock %}

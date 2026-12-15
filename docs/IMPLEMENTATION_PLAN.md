@@ -153,7 +153,7 @@ Delivered:
 
 ## Design decisions
 
-1. **No CDN.** Bootstrap 5.3.8 is vendored under `app/web/static/vendor/bootstrap/` so a NAS works offline and the CSP can stay `default-src 'self'`.
+1. **No CDN.** Bootstrap 5.3.8 is vendored under `app/web/static/vendor/bootstrap/` so a NAS works offline and the CSP can stay `default-src 'self'`. DataTables 3.1.8 (no jQuery) is vendored the same way under `app/web/static/vendor/datatables/` and loaded only on pages with long tables (run histories, snapshots, alerts, import history, uploaded files) through `js/datatable.js`.
 2. **Migrations are explicit.** `NAS_AUTO_MIGRATE` defaults to false; the systemd unit runs `alembic upgrade head` in `ExecStartPre`. `/health` reports `degraded` when the schema is behind.
 3. **Health semantics.** 200 `ok`, 200 `degraded` (schema behind), 503 `unhealthy` (database unreachable).
 4. **Revision lookup is a direct query** of `alembic_version`, not `MigrationContext`, to keep health checks cheap and silent.

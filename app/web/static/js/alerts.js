@@ -1,4 +1,5 @@
 import { apiFetch, getJson } from "./api.js";
+import { dataTable, sortKey } from "./datatable.js";
 
 const REFRESH_MS = 15000;
 const root = document.getElementById("alerts-root");
@@ -7,6 +8,14 @@ const banner = document.getElementById("error-banner");
 const infoBanner = document.getElementById("info-banner");
 
 const state = { rules: [], channels: [], editingRule: null, editingChannel: null };
+const activeTable = dataTable(document.getElementById("active-table"), {
+  emptyText: "No active alerts.",
+  order: [[3, "desc"]],
+});
+const historyTable = dataTable(document.getElementById("history-table"), {
+  emptyText: "Nothing resolved yet.",
+  order: [[3, "desc"]],
+});
 
 const THRESHOLD_METRICS = new Set([
   "cpu_percent",
@@ -113,12 +122,7 @@ function renderSummary(summary) {
 }
 
 function renderActive(page) {
-  const body = document.getElementById("active-body");
-  body.replaceChildren();
-  if (!page.items.length) {
-    emptyRow(body, canWrite ? 6 : 5, "No active alerts.");
-    return;
-  }
+  const rows = [];
   for (const alert of page.items) {
     const tr = document.createElement("tr");
     const message = document.createElement("div");
@@ -132,7 +136,7 @@ function renderActive(page) {
       cell(badge(alert.severity, SEVERITY_KIND[alert.severity] ?? "secondary")),
       cell(badge(alert.state, STATE_KIND[alert.state] ?? "secondary")),
       cell(text),
-      cell(when(alert.firing_at ?? alert.started_at)),
+      sortKey(cell(when(alert.firing_at ?? alert.started_at)), alert.firing_at ?? alert.started_at),
       cell(alert.acknowledged_at ? `${alert.acknowledged_by ?? "?"}, ${when(alert.acknowledged_at)}` : "–"),
     );
     if (canWrite) {
@@ -147,27 +151,23 @@ function renderActive(page) {
       }
       tr.append(actions);
     }
-    body.append(tr);
+    rows.push(tr);
   }
+  activeTable.setRows(rows);
 }
 
 function renderHistory(page) {
-  const body = document.getElementById("history-body");
-  body.replaceChildren();
-  if (!page.items.length) {
-    emptyRow(body, 4, "Nothing resolved yet.");
-    return;
-  }
-  for (const alert of page.items) {
+  const rows = page.items.map((alert) => {
     const tr = document.createElement("tr");
     tr.append(
       cell(badge(alert.severity, SEVERITY_KIND[alert.severity] ?? "secondary")),
       cell(alert.message),
-      cell(when(alert.firing_at)),
-      cell(when(alert.resolved_at)),
+      sortKey(cell(when(alert.firing_at)), alert.firing_at),
+      sortKey(cell(when(alert.resolved_at)), alert.resolved_at),
     );
-    body.append(tr);
-  }
+    return tr;
+  });
+  historyTable.setRows(rows);
 }
 
 // --------------------------------------------------------------------------
@@ -433,7 +433,7 @@ async function refresh() {
     const [summary, active, resolved, rules, channels] = await Promise.all([
       getJson("/api/v1/alerts/summary"),
       getJson("/api/v1/alerts?state=open&limit=200"),
-      getJson("/api/v1/alerts?state=resolved&limit=25"),
+      getJson("/api/v1/alerts?state=resolved&limit=200"),
       getJson("/api/v1/alert-rules"),
       getJson("/api/v1/alert-channels"),
     ]);

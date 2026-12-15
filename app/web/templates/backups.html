@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Backups · {{ app_name }}{% endblock %}
+{% block head_extra %}{% include "_datatables_css.html" %}{% endblock %}
 {% block content %}
 <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-4">
   <h1 class="h3 mb-0">Backups</h1>
@@ -168,9 +169,9 @@
       <select class="form-select form-select-sm w-auto" id="snapshot-repository" aria-label="Repository"></select>
     </div>
     <div class="table-responsive">
-      <table class="table table-sm table-striped align-middle mb-0">
+      <table class="table table-sm table-striped align-middle mb-0" id="snapshots-table">
         <thead>
-          <tr><th>Taken</th><th>Job</th><th>Source</th><th>Files</th><th>Size</th><th>Verified</th><th class="text-end">Actions</th></tr>
+          <tr><th>Taken</th><th>Job</th><th>Source</th><th>Files</th><th>Size</th><th>Verified</th><th class="text-end no-sort">Actions</th></tr>
         </thead>
         <tbody id="snapshots-body"></tbody>
       </table>
@@ -180,9 +181,9 @@
   <div class="card mb-4">
     <div class="card-header">Recent runs</div>
     <div class="table-responsive">
-      <table class="table table-sm table-striped align-middle mb-0">
+      <table class="table table-sm table-striped align-middle mb-0" id="runs-table">
         <thead>
-          <tr><th>#</th><th>Kind</th><th>Status</th><th>Files</th><th>New / reused</th><th>Data</th><th>Started</th><th>Result</th><th class="text-end"></th></tr>
+          <tr><th>#</th><th>Kind</th><th>Status</th><th>Files</th><th>New / reused</th><th>Data</th><th>Started</th><th>Result</th><th class="text-end no-sort"></th></tr>
         </thead>
         <tbody id="runs-body"></tbody>
       </table>
@@ -223,7 +224,7 @@
         </form>
         <p id="browse-summary" class="small text-body-secondary"></p>
         <div class="table-responsive">
-          <table class="table table-sm mb-0">
+          <table class="table table-sm mb-0" id="browse-table">
             <thead><tr><th>Path</th><th class="text-end">Size</th></tr></thead>
             <tbody id="browse-body"></tbody>
           </table>
@@ -302,5 +303,6 @@
 {% endif %}
 {% endblock %}
 {% block scripts %}
+{% include "_datatables_js.html" %}
 <script type="module" src="{{ url_for('static', path='js/backups.js') }}"></script>
 {% endblock %}

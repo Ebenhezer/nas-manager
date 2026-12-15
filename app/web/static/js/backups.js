@@ -1,4 +1,5 @@
 import { apiFetch, getJson } from "./api.js";
+import { dataTable, sortKey } from "./datatable.js";
 import { formatBytes } from "./format.js";
 
 const root = document.getElementById("backups-root");
@@ -8,6 +9,18 @@ const canRemotes = root.dataset.canRemotes === "true";
 const banner = document.getElementById("error-banner");
 const infoBanner = document.getElementById("info-banner");
 const workerBadge = document.getElementById("worker-badge");
+const snapshotsTable = dataTable(document.getElementById("snapshots-table"), {
+  emptyText: "No snapshots in this repository.",
+  order: [[0, "desc"]],
+});
+const runsTable = dataTable(document.getElementById("runs-table"), {
+  emptyText: "No runs yet.",
+  order: [[0, "desc"]],
+});
+const browseTable = dataTable(document.getElementById("browse-table"), {
+  emptyText: "No files.",
+  pageLength: 50,
+});
 
 const state = {
   status: null,
@@ -483,20 +496,15 @@ function renderSnapshotSelector() {
   );
 }
 
-function renderSnapshots() {
-  const body = $("snapshots-body");
-  body.replaceChildren();
-  if (state.snapshots.length === 0) {
-    emptyRow(body, "No snapshots in this repository.", 7);
-    return;
-  }
+function renderSnapshots({ resetPaging = false } = {}) {
+  const rows = [];
   for (const snap of state.snapshots) {
     const tr = document.createElement("tr");
-    tr.append(cell(when(snap.taken_at)));
+    tr.append(sortKey(cell(when(snap.taken_at)), snap.taken_at));
     tr.append(cell(snap.job_name || "–"));
     tr.append(cell(snap.source_label || snap.source_kind, "small text-break"));
     tr.append(cell(String(snap.file_count)));
-    tr.append(cell(formatBytes(snap.total_bytes)));
+    tr.append(sortKey(cell(formatBytes(snap.total_bytes)), snap.total_bytes));
     if (snap.verify_status) {
       const td = badgeCell(snap.verify_status, STATUS_KIND[snap.verify_status] || "danger");
       if (snap.verify_error) td.title = snap.verify_error;
@@ -508,8 +516,9 @@ function renderSnapshots() {
     actions.append(button("Browse", "secondary", () => openBrowser(snap)));
     if (canRestore) actions.append(button("Restore…", "primary", async () => openRestore(snap)));
     tr.append(actions);
-    body.append(tr);
+    rows.push(tr);
   }
+  snapshotsTable.setRows(rows, { resetPaging });
 }
 
 async function openBrowser(snap) {
@@ -523,19 +532,18 @@ async function openBrowser(snap) {
 async function loadEntries() {
   const snap = state.browsing;
   const prefix = $("browse-prefix").value.trim();
-  const body = $("browse-body");
-  body.replaceChildren();
   $("browse-summary").textContent = "Loading…";
   const result = await getJson(
     `/api/v1/backup-snapshots/${snap.id}/entries?prefix=${encodeURIComponent(prefix)}`,
   );
   $("browse-summary").textContent = `${result.total} file(s)${result.truncated ? `, showing the first ${result.entries.length}` : ""}.`;
-  for (const entry of result.entries) {
+  const rows = result.entries.map((entry) => {
     const tr = document.createElement("tr");
     tr.append(cell(entry.path, "text-break"));
-    tr.append(cell(formatBytes(entry.size), "text-end"));
-    body.append(tr);
-  }
+    tr.append(sortKey(cell(formatBytes(entry.size), "text-end"), entry.size));
+    return tr;
+  });
+  browseTable.setRows(rows, { resetPaging: true });
 }
 
 function openRestore(snap) {
@@ -615,21 +623,18 @@ function runResult(run) {
 }
 
 function renderRuns() {
-  const body = $("runs-body");
-  body.replaceChildren();
-  if (state.runs.length === 0) {
-    emptyRow(body, "No runs yet.", 9);
-    return;
-  }
+  const rows = [];
   for (const run of state.runs) {
     const tr = document.createElement("tr");
-    tr.append(cell(String(run.id)));
+    tr.append(sortKey(cell(String(run.id)), run.id));
     tr.append(cell(run.kind));
     tr.append(badgeCell(run.status, STATUS_KIND[run.status] || "secondary"));
     tr.append(cell(String(run.files)));
     tr.append(cell(`${run.new_blobs} / ${run.reused}`));
-    tr.append(cell(`${formatBytes(run.bytes_processed)} (${formatBytes(run.bytes_uploaded)} sent)`, "small"));
-    tr.append(cell(when(run.started_at || run.created_at)));
+    tr.append(
+      sortKey(cell(`${formatBytes(run.bytes_processed)} (${formatBytes(run.bytes_uploaded)} sent)`, "small"), run.bytes_processed),
+    );
+    tr.append(sortKey(cell(when(run.started_at || run.created_at)), run.started_at || run.created_at));
     tr.append(cell(runResult(run), "small text-break"));
     const actions = cell("", "text-end");
     if (canWrite && (run.status === "queued" || run.status === "running")) {
@@ -641,15 +646,16 @@ function renderRuns() {
       );
     }
     tr.append(actions);
-    body.append(tr);
+    rows.push(tr);
   }
+  runsTable.setRows(rows);
 }
 
 // --------------------------------------------------------------------------
 // Loading
 // --------------------------------------------------------------------------
 
-async function loadSnapshots() {
+async function loadSnapshots(options = {}) {
   if (state.snapshotRepository === null) {
     state.snapshots = [];
   } else {
@@ -657,11 +663,11 @@ async function loadSnapshots() {
       `/api/v1/backup-repositories/${state.snapshotRepository}/snapshots`,
     );
   }
-  renderSnapshots();
+  renderSnapshots(options);
 }
 
 async function loadRuns() {
-  state.runs = await getJson("/api/v1/backup-runs?limit=25");
+  state.runs = await getJson("/api/v1/backup-runs?limit=200");
   renderRuns();
 }
 
@@ -686,7 +692,7 @@ async function refresh() {
 
 $("snapshot-repository").addEventListener("change", (event) => {
   state.snapshotRepository = Number(event.target.value);
-  loadSnapshots().catch((error) => showError(error.message));
+  loadSnapshots({ resetPaging: true }).catch((error) => showError(error.message));
 });
 $("browse-form").addEventListener("submit", (event) => {
   event.preventDefault();
@@ -697,7 +703,7 @@ setupJobForm();
 setupRestoreForm();
 refresh().catch((error) => showError(error.message));
 setInterval(() => {
-  Promise.all([getJson("/api/v1/backup/status"), getJson("/api/v1/backup-runs?limit=25")])
+  Promise.all([getJson("/api/v1/backup/status"), getJson("/api/v1/backup-runs?limit=200")])
     .then(([status, runs]) => {
       state.status = status;
       state.runs = runs;

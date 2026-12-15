@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Configuration · {{ app_name }}{% endblock %}
+{% block head_extra %}{% include "_datatables_css.html" %}{% endblock %}
 {% block content %}
 <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-4">
   <h1 class="h3 mb-0">Configuration export and import</h1>
@@ -88,8 +89,8 @@
   <div class="card mb-4">
     <div class="card-header">Import history</div>
     <div class="table-responsive">
-      <table class="table table-sm table-striped align-middle mb-0">
-        <thead><tr><th>#</th><th>When</th><th>By</th><th>Mode</th><th>File</th><th>Changes</th><th>Status</th><th class="text-end"></th></tr></thead>
+      <table class="table table-sm table-striped align-middle mb-0" id="history-table">
+        <thead><tr><th>#</th><th>When</th><th>By</th><th>Mode</th><th>File</th><th>Changes</th><th>Status</th><th class="text-end no-sort"></th></tr></thead>
         <tbody id="history-body"></tbody>
       </table>
     </div>
@@ -117,5 +118,6 @@
 </div>
 {% endblock %}
 {% block scripts %}
+{% include "_datatables_js.html" %}
 <script type="module" src="{{ url_for('static', path='js/config.js') }}"></script>
 {% endblock %}

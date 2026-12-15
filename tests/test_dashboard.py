@@ -317,6 +317,10 @@ def test_viewer_dashboard_has_no_alert_card(app: object, admin_user: object) -> 
         "/static/js/alerts.js",
         "/static/vendor/bootstrap/bootstrap.min.css",
         "/static/vendor/bootstrap/bootstrap.bundle.min.js",
+        "/static/vendor/datatables/dataTables.min.js",
+        "/static/vendor/datatables/dataTables.bootstrap5.min.js",
+        "/static/vendor/datatables/dataTables.bootstrap5.min.css",
+        "/static/js/datatable.js",
     ],
 )
 def test_static_assets_served(client: TestClient, path: str) -> None:
@@ -335,3 +339,52 @@ def test_static_path_traversal_blocked(client: TestClient, tmp_path: Path) -> No
 def test_vendored_bootstrap_is_unmodified_5_3() -> None:
     css = (STATIC_DIR / "vendor/bootstrap/bootstrap.min.css").read_text()
     assert "Bootstrap  v5.3" in css[:200]
+
+
+def test_vendored_datatables_is_unmodified_3() -> None:
+    vendor = STATIC_DIR / "vendor/datatables"
+    assert "DataTables 3." in (vendor / "dataTables.min.js").read_text()[:200]
+    assert "Bootstrap 5 integration" in (vendor / "dataTables.bootstrap5.min.js").read_text()[:200]
+    assert "Bootstrap 5 integration" in (vendor / "dataTables.bootstrap5.min.css").read_text()[:200]
+    assert "MIT License" in (vendor / "LICENSE").read_text()
+
+
+DATATABLE_PAGES = [
+    ("/remote-sync", "remote_sync.js"),
+    ("/backups", "backups.js"),
+    ("/alerts", "alerts.js"),
+    ("/config", "config.js"),
+    ("/uploads", "uploads.js"),
+]
+
+
+@pytest.mark.parametrize(("path", "script"), DATATABLE_PAGES)
+def test_long_table_pages_load_datatables_before_their_script(
+    page: TestClient, path: str, script: str
+) -> None:
+    """The page module reads window.DataTable, so the library must come first."""
+    html = page.get(path).text
+    css = html.index("vendor/datatables/dataTables.bootstrap5.min.css")
+    core = html.index("vendor/datatables/dataTables.min.js")
+    integration = html.index("vendor/datatables/dataTables.bootstrap5.min.js")
+    module = html.index(f"js/{script}")
+    assert css < html.index("</head>")
+    assert core < integration < module
+
+
+@pytest.mark.parametrize(("path", "script"), DATATABLE_PAGES)
+def test_long_table_pages_render_the_tables_their_script_wraps(
+    page: TestClient, path: str, script: str
+) -> None:
+    """Every table a script hands to dataTable() is on the admin page."""
+    import re
+
+    html = page.get(path).text
+    source = (STATIC_DIR / "js" / script).read_text()
+    ids = set(re.findall(r'dataTable\(\s*document\.getElementById\("([a-z0-9-]+)"\)', source))
+    assert ids, "expected dataTable() tables"
+    assert sorted(i for i in ids if f'id="{i}"' not in html) == []
+
+
+def test_pages_without_long_tables_do_not_load_datatables(page: TestClient) -> None:
+    assert "vendor/datatables" not in page.get("/").text
