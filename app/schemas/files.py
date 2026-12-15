@@ -114,6 +114,20 @@ class RenameRequest(BaseModel):
     new_name: str = Field(min_length=1, max_length=255)
 
 
+class ZipRequest(BaseModel):
+    """Several files and folders of one location, downloaded as one ZIP."""
+
+    root: str
+    paths: list[str] = Field(min_length=1, max_length=1000)
+
+
+class ZipSummary(BaseModel):
+    filename: str
+    items: int
+    files: int
+    bytes: int
+
+
 class DeleteRequest(BaseModel):
     root: str
     path: str

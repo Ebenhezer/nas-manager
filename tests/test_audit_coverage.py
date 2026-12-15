@@ -41,6 +41,7 @@ ROUTE_EVENTS: dict[str, tuple[str, ...]] = {
     "POST /api/v1/files/mkdir": (A.FILE_CREATED_DIR,),
     "PATCH /api/v1/files/rename": (A.FILE_RENAMED,),
     "PUT /api/v1/files/access": (A.FILE_ACCESS_CHANGED,),
+    "POST /api/v1/files/zip": (A.FILE_ZIP_DOWNLOADED,),
     "DELETE /api/v1/files": (A.FILE_DELETED,),
     "POST /api/v1/files/transfers": (A.FILE_TRANSFER_STARTED,),
     "POST /api/v1/disks/removable/rescan": (A.DISK_REMOVABLE_RESCAN,),
@@ -178,6 +179,7 @@ EXEMPT: dict[str, str] = {
     "POST /api/v1/storage/raid/{name}/scrub/preview": "read-only preview, changes nothing",
     "POST /api/v1/remotes/sftp/host-key": "read-only probe; the pinned key is audited on create",
     "POST /api/v1/media/sync/lookup": "read-only hash lookup used by phone backup clients",
+    "POST /api/v1/files/zip/check": "read-only size check before a ZIP download (audited)",
     "POST /api/v1/media/favorites": "private per-user star; changes no files or shared data",
     "PATCH /api/v1/uploads/{upload_id}": (
         "high-volume chunk append to a hidden staging file; creation, completion, abort and "

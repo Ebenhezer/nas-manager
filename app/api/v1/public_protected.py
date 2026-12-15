@@ -30,7 +30,7 @@ from app.api.v1.deps import (
     request_audit_context,
     require_permission,
 )
-from app.api.v1.public_share import DOWNLOAD_HEADERS, _admit, _attachment, _client_key
+from app.api.v1.public_share import DOWNLOAD_HEADERS, _admit, _client_key
 from app.core.config import Settings
 from app.core.errors import NotFoundError, PayloadTooLargeError, QuotaExceededError
 from app.db.dependencies import get_db
@@ -54,7 +54,7 @@ from app.schemas.protected_folders import (
 )
 from app.schemas.public_share import PublicShareEntry
 from app.services import protected_folders as pf
-from app.services import public_share
+from app.services import public_share, zip_stream
 from app.services.settings_service import public_protected_enabled, public_protected_visitor_create
 
 logger = logging.getLogger(__name__)
@@ -236,7 +236,10 @@ def download_zip(
     return StreamingResponse(
         archive.stream(),
         media_type="application/zip",
-        headers={**DOWNLOAD_HEADERS, "Content-Disposition": _attachment(archive.filename)},
+        headers={
+            **DOWNLOAD_HEADERS,
+            "Content-Disposition": zip_stream.attachment(archive.filename),
+        },
     )
 
 

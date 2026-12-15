@@ -38,7 +38,6 @@ from __future__ import annotations
 import os
 import stat
 import unicodedata
-import zipfile
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -51,14 +50,9 @@ from app.core.config import Settings
 from app.core.errors import BadRequestError, FolderLockedError, NotFoundError, PayloadTooLargeError
 from app.models import ProtectedFolder
 from app.schemas.public_share import PublicShareEntry
-from app.services import public_locations
+from app.services import public_locations, zip_stream
 from app.services.files import resolve_in_root
 from app.services.settings_service import public_protected_enabled, public_share_enabled
-
-_CHUNK_SIZE = 1024 * 1024
-# Entries above this size are written with ZIP64 headers up front: a
-# streamed entry cannot be patched afterwards.
-_ZIP64_THRESHOLD = 1 << 31
 
 _NOT_FOUND = "Not found"
 
@@ -279,51 +273,11 @@ class PublicZip:
     def stream(self) -> Iterator[bytes]:
         """Yield the archive in chunks; members are named under the folder's
         own name so the ZIP unpacks into a single directory."""
-        buffer = _ChunkBuffer()
         prefix = self.folder.name or "public"
-        with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
-            for path, st in self.members:
-                arcname = f"{prefix}/{path.relative_to(self.folder).as_posix()}"
-                if stat.S_ISDIR(st.st_mode):
-                    zf.writestr(zipfile.ZipInfo.from_file(path, arcname), b"")
-                    yield from buffer.drain()
-                    continue
-                info = zipfile.ZipInfo.from_file(path, arcname)
-                try:
-                    # O_NOFOLLOW: a file swapped for a symlink since the walk is skipped.
-                    source = os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb")
-                except OSError:
-                    continue  # vanished, unreadable or now a link: skip it
-                with source, zf.open(info, "w", force_zip64=st.st_size >= _ZIP64_THRESHOLD) as dest:
-                    while chunk := source.read(_CHUNK_SIZE):
-                        dest.write(chunk)
-                        yield from buffer.drain()
-                yield from buffer.drain()
-        yield from buffer.drain()
-
-
-class _ChunkBuffer:
-    """Write-only, unseekable sink for ``ZipFile``: data is handed out by
-    ``drain`` as it is produced, so memory stays at about one chunk."""
-
-    def __init__(self) -> None:
-        self._parts: list[bytes] = []
-
-    def write(self, data: bytes, /) -> int:
-        self._parts.append(bytes(data))
-        return len(data)
-
-    def flush(self) -> None:
-        return None
-
-    def close(self) -> None:
-        return None
-
-    def drain(self) -> Iterator[bytes]:
-        if self._parts:
-            data = b"".join(self._parts)
-            self._parts.clear()
-            yield data
+        return zip_stream.stream_zip(
+            (f"{prefix}/{path.relative_to(self.folder).as_posix()}", path, st)
+            for path, st in self.members
+        )
 
 
 def prepare_zip(session: Session, settings: Settings, rel_path: str) -> PublicZip:

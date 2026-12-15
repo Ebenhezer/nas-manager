@@ -873,3 +873,17 @@ Known limitations:
 - HEIC photos have no preview (as in the gallery); videos need ffmpeg for a thumbnail, and only browser-playable formats (MP4/H.264, WebM, usually MOV) play in the viewer.
 - Thumbnails are made on first view, so the first visit to a large photo folder fills in gradually.
 
+## Phase 25: completed
+
+Download several selected items from the Files page as one ZIP.
+
+- Select several files and/or folders (any view, or search results) and choose **Download (ZIP)**, the context menu's *Download N items as ZIP*, or *Download this folder as ZIP* on an empty spot. One plain file still downloads as itself.
+- The page asks `POST /files/zip/check` first (errors such as "too many files" show in the banner), then posts a hidden form to `POST /files/zip`, so the browser streams the ZIP to disk with its own progress however large it is.
+- The streaming writer moved from the public share into `app/services/zip_stream.py` and is shared by both; `files.prepare_zip` builds the member list with the private-folder scope and the new `NAS_FILE_ZIP_MAX_FILES` / `NAS_FILE_ZIP_MAX_BYTES` limits. Audited as `file.zip_downloaded`.
+- The gallery already had this for library items (`GET /media/items/zip`).
+
+Known limitations:
+
+- Entries are stored, not compressed (photos and videos don't shrink); text-heavy folders download at full size.
+- A file that changes while the ZIP is being sent is included as it is read at that moment.
+

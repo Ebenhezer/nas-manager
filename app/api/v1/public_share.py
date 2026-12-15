@@ -19,7 +19,6 @@ audit log. Single-file downloads are logged, not audited.
 from __future__ import annotations
 
 import logging
-from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
@@ -31,7 +30,7 @@ from app.core.config import Settings
 from app.core.errors import TooManyRequestsError
 from app.db.dependencies import get_db
 from app.schemas.public_share import PublicShareListing
-from app.services import audit, public_share
+from app.services import audit, public_share, zip_stream
 from app.services.throttle import SlidingWindowThrottle
 
 logger = logging.getLogger(__name__)
@@ -43,14 +42,6 @@ DOWNLOAD_HEADERS = {
     "Content-Security-Policy": "sandbox",
     "Cache-Control": "private, no-cache",
 }
-
-
-def _attachment(filename: str) -> str:
-    """``Content-Disposition`` the way Starlette's ``FileResponse`` builds it."""
-    quoted = quote(filename)
-    if quoted != filename:
-        return f"attachment; filename*=utf-8''{quoted}"
-    return f'attachment; filename="{filename}"'
 
 
 def _client_key(request: Request) -> str:
@@ -151,5 +142,8 @@ def download_public_zip(
     return StreamingResponse(
         archive.stream(),
         media_type="application/zip",
-        headers={**DOWNLOAD_HEADERS, "Content-Disposition": _attachment(archive.filename)},
+        headers={
+            **DOWNLOAD_HEADERS,
+            "Content-Disposition": zip_stream.attachment(archive.filename),
+        },
     )

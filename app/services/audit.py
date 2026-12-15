@@ -95,6 +95,7 @@ SETTINGS_UPDATED = "settings.updated"
 # file events (Phase 3)
 FILE_UPLOADED = "file.uploaded"
 FILE_DOWNLOADED = "file.downloaded"
+FILE_ZIP_DOWNLOADED = "file.zip_downloaded"
 FILE_DELETED = "file.deleted"
 FILE_RENAMED = "file.renamed"
 FILE_CREATED_DIR = "file.created_dir"

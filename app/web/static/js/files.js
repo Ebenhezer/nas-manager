@@ -130,6 +130,45 @@ function downloadUrl(entry) {
   return `${API}/content?${new URLSearchParams({ root: state.root, path: entry.path })}`;
 }
 
+// A selection needs a ZIP unless it is one plain file.
+function needsZip(items) {
+  return items.length > 1 || (items.length === 1 && items[0].is_dir);
+}
+
+let zipping = false;
+
+// One file downloads as itself; several items (or a folder) as one ZIP. The
+// server checks the selection first, so an error shows here instead of
+// replacing the page; the ZIP itself comes from a form post, which lets
+// the browser stream it to disk with its own progress, however long the
+// selection is.
+async function downloadItems(items) {
+  if (!items.length || zipping) return;
+  if (!needsZip(items)) {
+    window.location.href = downloadUrl(items[0]);
+    return;
+  }
+  const paths = items.map((entry) => entry.path);
+  zipping = true;
+  hideError();
+  try {
+    const summary = await apiFetch(`${API}/zip/check`, { method: "POST", body: { root: state.root, paths } });
+    showInfo(`Downloading ${summary.filename}: ${plural(summary.files, "file")}, ${formatBytes(summary.bytes)}.`);
+    const form = el("form", { className: "d-none", attrs: { method: "post", action: `${API}/zip` } });
+    const field = (name, value) => form.append(el("input", { attrs: { type: "hidden", name, value } }));
+    field("_csrf", getCsrfToken());
+    field("root", state.root);
+    for (const path of paths) field("paths", path);
+    document.body.append(form);
+    form.submit();
+    form.remove();
+  } catch (error) {
+    showError(`Could not download: ${error.message}`);
+  } finally {
+    zipping = false;
+  }
+}
+
 // The file shown in the browser (images and videos only; the viewer).
 function inlineUrl(entry) {
   return `${API}/content?${new URLSearchParams({ root: state.root, path: entry.path, inline: "true" })}`;
@@ -494,7 +533,14 @@ function renderSelection() {
   toggle("fx-paste", Boolean(readClipboard()) && canWrite && !state.searching);
   toggle("fx-copy-to", selected.length > 0);
   toggle("fx-move-to", selected.length > 0 && selected.every(entryWritable));
-  toggle("fx-download", Boolean(single && !single.is_dir));
+  toggle("fx-download", selected.length > 0);
+  const zip = needsZip(selected);
+  const download = document.getElementById("fx-download");
+  if (download.dataset.zip !== String(zip)) {
+    download.dataset.zip = String(zip);
+    download.replaceChildren(icon("download"), zip ? " Download (ZIP)" : " Download");
+    download.title = zip ? "Download the selection as one ZIP" : "Download";
+  }
   toggle("fx-rename", Boolean(single) && entryWritable(single));
   toggle("fx-delete", selected.length > 0 && selected.every(entryWritable));
   const sharingTarget = sharingFolder();
@@ -1454,6 +1500,9 @@ function contextMenu(event) {
       entries.push({ divider: true });
     }
     if (location()?.kind === "public") entries.push({ label: "Copy public link", icon: "link", action: () => copyPublicLink(null) });
+    if (state.entries.length && !state.searching) {
+      entries.push({ label: "Download this folder as ZIP", icon: "download", action: () => downloadItems(state.entries) });
+    }
     entries.push({ label: "Refresh", icon: "refresh", action: refresh });
     showMenu(event.clientX, event.clientY, entries);
     return;
@@ -1468,8 +1517,13 @@ function contextMenu(event) {
       { label: "Preview", icon: single.kind === "video" ? "play" : "image", action: () => preview(single) },
       { label: "Download", icon: "download", action: () => (window.location.href = downloadUrl(single)) },
     );
+  } else if (single && !single.is_dir) {
+    entries.push({ label: "Download", icon: "download", action: () => activate(single) });
   } else if (single) {
-    entries.push({ label: single.is_dir ? "Open" : "Download", icon: single.is_dir ? "folder" : "download", action: () => activate(single) });
+    entries.push({ label: "Open", icon: "folder", action: () => activate(single) });
+  }
+  if (needsZip(items)) {
+    entries.push({ label: items.length > 1 ? `Download ${plural(items.length, "item")} as ZIP` : "Download as ZIP", icon: "download", action: () => downloadItems(items) });
   }
   entries.push(
     { label: "Copy", icon: "copy", action: () => toClipboard("copy") },
@@ -1524,10 +1578,7 @@ function wire() {
   document.getElementById("fx-paste").addEventListener("click", () => paste());
   document.getElementById("fx-copy-to").addEventListener("click", () => copyOrMoveTo("copy"));
   document.getElementById("fx-move-to").addEventListener("click", () => copyOrMoveTo("move"));
-  document.getElementById("fx-download").addEventListener("click", () => {
-    const [entry] = selectedEntries();
-    if (entry && !entry.is_dir) window.location.href = downloadUrl(entry);
-  });
+  document.getElementById("fx-download").addEventListener("click", () => downloadItems(selectedEntries()));
   document.getElementById("fx-rename").addEventListener("click", () => {
     const [entry] = selectedEntries();
     if (entry) renameEntry(entry);

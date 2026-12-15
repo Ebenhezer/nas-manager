@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Literal, TypedDict
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -58,6 +58,8 @@ from app.schemas.files import (
     TransferItem,
     TransferOut,
     TransferProblem,
+    ZipRequest,
+    ZipSummary,
 )
 from app.services import (
     audit,
@@ -68,6 +70,7 @@ from app.services import (
     public_locations,
     public_share,
     removable,
+    zip_stream,
 )
 from app.services.file_transfers import Location, TransferManager
 from app.services.media.indexer import classify
@@ -343,6 +346,63 @@ def get_file_thumbnail(
         thumb,
         media_type="image/webp",
         headers={"Cache-Control": "private, max-age=86400"},
+    )
+
+
+def _prepare_zip(
+    request: Request, db: Session, current: CurrentUser, root: str, paths: list[str]
+) -> files.FilesZip:
+    loc = _access(request, db, current, root, write=False)
+    return files.prepare_zip(
+        request.app.state.settings,
+        root_str=root,
+        **loc.flags,
+        paths=paths,
+        scope=_scope(request, db, current, root, loc),
+    )
+
+
+@router.post("/zip/check", response_model=ZipSummary)
+def check_zip(
+    payload: ZipRequest,
+    request: Request,
+    current: CurrentUser = Depends(ANY_READ),
+    db: Session = Depends(get_db),
+) -> ZipSummary:
+    """What ``POST /files/zip`` would send, or the error it would give
+    (the page asks first: an error there would replace the page)."""
+    archive = _prepare_zip(request, db, current, payload.root, payload.paths)
+    return ZipSummary(
+        filename=archive.filename,
+        items=len(archive.paths),
+        files=archive.files,
+        bytes=archive.bytes,
+    )
+
+
+@router.post("/zip", response_class=StreamingResponse)
+def download_zip(
+    request: Request,
+    root: str = Form(...),
+    paths: list[str] = Form(..., max_length=1000),
+    current: CurrentUser = Depends(ANY_READ),
+    db: Session = Depends(get_db),
+) -> StreamingResponse:
+    """Several files and folders as one streamed ZIP. A form post (with the
+    ``_csrf`` field) so the browser downloads it natively, however long the
+    selection."""
+    archive = _prepare_zip(request, db, current, root, paths)
+    files.record_zip_download(
+        db, archive, actor=current.user, context=request_audit_context(request)
+    )
+    return StreamingResponse(
+        archive.stream(),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": zip_stream.attachment(archive.filename),
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 

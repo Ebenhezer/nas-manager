@@ -18,6 +18,9 @@ import os
 import shutil
 import stat
 import uuid
+from collections.abc import Iterator
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
 from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, BinaryIO, TypedDict
@@ -25,7 +28,7 @@ from typing import TYPE_CHECKING, BinaryIO, TypedDict
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.core.errors import BadRequestError, ConflictError, NotFoundError
+from app.core.errors import BadRequestError, ConflictError, NotFoundError, PayloadTooLargeError
 from app.models import User
 from app.models.file_change import (
     CHANGE_CREATED,
@@ -34,7 +37,7 @@ from app.models.file_change import (
     CHANGE_RENAMED,
 )
 from app.schemas.files import FileEntry
-from app.services import audit, file_thumbnails, sync
+from app.services import audit, file_thumbnails, sync, zip_stream
 
 if TYPE_CHECKING:
     from app.services.folder_access import GrantSpec, Scope
@@ -768,3 +771,179 @@ def search(
                 if len(matches) >= cap:
                     return str(root), query, matches
     return str(root), query, matches
+
+
+# ---------------------------------------------------------------------------
+# Several items as one ZIP
+# ---------------------------------------------------------------------------
+
+ZIP_MAX_ITEMS = 1000
+
+
+@dataclass
+class FilesZip:
+    """A checked selection ready to stream: build with ``prepare_zip``."""
+
+    root: Path
+    paths: list[str]
+    filename: str
+    members: list[zip_stream.Member] = dataclass_field(default_factory=list)
+    files: int = 0
+    bytes: int = 0
+
+    def stream(self) -> Iterator[bytes]:
+        return zip_stream.stream_zip(self.members)
+
+
+def _unique_name(name: str, used: set[str]) -> str:
+    candidate = name
+    dot = name.rfind(".")
+    stem, suffix = (name[:dot], name[dot:]) if dot > 0 else (name, "")
+    counter = 1
+    while candidate.lower() in used:
+        candidate = f"{stem} ({counter}){suffix}"
+        counter += 1
+    used.add(candidate.lower())
+    return candidate
+
+
+def _zip_filename(root: Path, targets: list[Path]) -> str:
+    """``<folder>.zip`` for one folder; otherwise named after the folder the
+    items are in (the location when they come from several folders)."""
+    if len(targets) == 1 and targets[0].is_dir():
+        base = targets[0].name
+    else:
+        parents = {target.parent for target in targets}
+        base = parents.pop().name if len(parents) == 1 else root.name
+    return f"{base or 'files'}.zip"
+
+
+def prepare_zip(
+    settings: Settings,
+    *,
+    root_str: str,
+    allow_removable: bool = False,
+    public_root: Path | None = None,
+    shared_root: Path | None = None,
+    paths: list[str],
+    scope: Scope | None = None,
+) -> FilesZip:
+    """Check a selection against the ZIP limits (413) before anything is sent.
+
+    Selected items go at the top of the archive (folders keep their
+    structure). Folders the caller can't open, symlinks, upload temp files
+    and a USB drive's id file are left out.
+    """
+    selected = list(dict.fromkeys(path.strip("/") for path in paths))
+    if not selected or "" in selected:
+        raise BadRequestError("Choose the files or folders to download")
+    if len(selected) > ZIP_MAX_ITEMS:
+        raise BadRequestError(f"At most {ZIP_MAX_ITEMS} items per download")
+    root = resolve_location(
+        settings,
+        root_str,
+        allow_removable=allow_removable,
+        public_root=public_root,
+        shared_root=shared_root,
+    ).resolve(strict=False)
+    targets: list[Path] = []
+    for rel_path in selected:
+        target = resolve_in_root(root, rel_path)
+        if scope is not None:
+            scope.require_read(target)
+        if target == root:
+            raise BadRequestError("Choose the files or folders to download")
+        try:
+            st = target.lstat()
+        except OSError:
+            raise NotFoundError("File not found", details={"path": rel_path}) from None
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            raise NotFoundError("File not found", details={"path": rel_path})
+        targets.append(target)
+
+    from app.services.removable import DRIVE_ID_FILE
+
+    drive_id = root / DRIVE_ID_FILE if allow_removable else None
+    archive = FilesZip(root=root, paths=selected, filename=_zip_filename(root, targets))
+
+    def add(arcname: str, path: Path, st: os.stat_result) -> None:
+        archive.members.append((arcname, path, st))
+        if stat.S_ISREG(st.st_mode):
+            archive.files += 1
+            archive.bytes += st.st_size
+        if archive.files > settings.file_zip_max_files:
+            raise PayloadTooLargeError(
+                "Too many files to download as one ZIP",
+                details={"max_files": settings.file_zip_max_files},
+            )
+        if archive.bytes > settings.file_zip_max_bytes:
+            raise PayloadTooLargeError(
+                "The selection is too large to download as one ZIP",
+                details={"max_bytes": settings.file_zip_max_bytes},
+            )
+
+    def skipped(path: Path, st: os.stat_result) -> bool:
+        if path.name.startswith(TMP_PREFIXES) or path == drive_id:
+            return True
+        return not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode))
+
+    used: set[str] = set()
+    for target in targets:
+        top = _unique_name(target.name, used)
+        st = target.lstat()
+        add(top, target, st)
+        if not stat.S_ISDIR(st.st_mode):
+            continue
+        for dirpath, dirnames, filenames in os.walk(target, followlinks=False):
+            base = Path(dirpath)
+            dirnames.sort()
+            if scope is not None:
+                scope.prune(base, dirnames)
+            prefix = f"{top}/{base.relative_to(target).as_posix()}".removesuffix("/.")
+            for name in list(dirnames):
+                child = base / name
+                try:
+                    child_st = child.lstat()
+                except OSError:
+                    dirnames.remove(name)
+                    continue
+                if skipped(child, child_st):
+                    dirnames.remove(name)  # a symlink to a folder is not followed
+                    continue
+                add(f"{prefix}/{name}", child, child_st)
+            for name in sorted(filenames):
+                child = base / name
+                try:
+                    child_st = child.lstat()
+                except OSError:
+                    continue
+                if not skipped(child, child_st):
+                    add(f"{prefix}/{name}", child, child_st)
+    return archive
+
+
+def record_zip_download(
+    session: Session,
+    archive: FilesZip,
+    *,
+    actor: User,
+    context: dict[str, str | None] | None = None,
+) -> None:
+    audit.record_audit_event(
+        session,
+        event=audit.FILE_ZIP_DOWNLOADED,
+        category=audit.CATEGORY_FILE,
+        actor=actor,
+        target_type="file",
+        target_id=archive.paths[0] if len(archive.paths) == 1 else None,
+        details={
+            "root": str(archive.root),
+            "items": len(archive.paths),
+            "files": archive.files,
+            "size": archive.bytes,
+            "paths": archive.paths[:100],
+        },
+        **_audit_ctx(context),
+        commit=False,
+    )
+    session.commit()

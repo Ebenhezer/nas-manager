@@ -151,6 +151,9 @@ class Settings(BaseSettings):
     file_roots: list[Path] = Field(default_factory=list)
     max_upload_bytes: int = Field(default=2 * 1024 * 1024 * 1024, ge=1024 * 1024)
     file_search_limit: int = Field(default=200, ge=1, le=10000)
+    # Downloading a selection as one ZIP (streamed; checked before sending).
+    file_zip_max_files: int = Field(default=10000, ge=1, le=1_000_000)
+    file_zip_max_bytes: int = Field(default=16 * 1024 * 1024 * 1024, ge=1024 * 1024)
 
     # ------------------------------------------------------------------
     # Samba integration. NAS_SAMBA_CONFIG_PATH is where smb.conf is
